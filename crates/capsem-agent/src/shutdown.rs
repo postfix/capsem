@@ -99,6 +99,23 @@ pub(crate) fn end_terminal_shell(child: Pid, grace: Duration) -> ShellEnd {
     end
 }
 
+/// Answer a `Shutdown` that arrives during the reconnect handshake.
+///
+/// `BootReady` goes first: the host is still in its handshake and discards
+/// what it reads there, so only the report sent after it is heard.
+pub(crate) fn answer_handshake_shutdown(
+    child: Pid,
+    grace: Duration,
+    mut send: impl FnMut(&capsem_proto::GuestToHost) -> std::io::Result<()>,
+) {
+    let ready = send(&capsem_proto::GuestToHost::BootReady);
+    let end = end_terminal_shell(child, grace);
+    eprintln!("[capsem-agent] shutdown: {end}");
+    if let Err(error) = ready.and_then(|()| send(&capsem_proto::GuestToHost::ShutdownComplete)) {
+        eprintln!("[capsem-agent] shutdown report not delivered: {error}");
+    }
+}
+
 /// SIGHUP the shell and wait for it to be reaped, at most `grace`; SIGKILL
 /// past that. Separate from the disk syncs so its timing can be tested
 /// without measuring the host's dirty-page backlog.

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added: Mount folders from your computer into a new VM with `capsem create --mount HOST:GUEST[:ro]` or `capsem run`, and set where the workload starts with `--workdir`. The Python, TypeScript and Rust SDKs take `mounts` and `workdir`. A writable mount lets the VM change and delete everything in the folder; secret folders are refused, and `vm.mounts.access` can allow only read-only mounts or none. Mounts work on Linux only for now; macOS refuses them. Before installing an older Capsem version, stop VMs that have mounts and create them again afterward: an older version starts them without the folder and without an error.
 
+- Fixed: After the shell of a VM's session terminal ended, as with `exit`, the guest reconnected to the host about every half second for as long as the VM ran. A stop could then lose files the guest had not yet written to disk.
+
 - Fixed: Stopping a VM soon after its image workload first started could leave the unpacked image empty, and the workload stayed failed after resume. The image is now written to disk before it counts as unpacked, and so are image volumes and one-time import records.
 
 - Fixed: The file record no longer lists files as deleted when the VM's files cannot be read, as after `chmod 000` on a folder. An `overflow` row names the folder instead. Folders with very many subfolders are now recorded in full.

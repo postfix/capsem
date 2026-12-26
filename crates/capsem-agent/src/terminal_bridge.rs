@@ -9,14 +9,22 @@ use nix::poll::{poll, PollFd, PollFlags, PollTimeout};
 use crate::shutdown::{HostShutdown, HOLD_FOR_REPORT};
 use crate::vsock_io::write_all_fd;
 
-/// The shell going away ends the bridge, except during a host shutdown,
-/// where the shell's exit is the shutdown doing its job: hold the
+/// The shell's exit ends the bridge only during a host shutdown: hold the
 /// connection until the writer has put `ShutdownComplete` on the wire (or
 /// `HOLD_FOR_REPORT` passes), so the report is not torn down with it.
-fn hold_for_shutdown_report(shutdown: &HostShutdown) {
-    if shutdown.is_requested() && !shutdown.wait_reported(HOLD_FOR_REPORT) {
+///
+/// A shell that ends on its own does not end the connection. It carries the
+/// control channel too, and there is no second shell to reconnect for: the
+/// next bridge would see the same hangup, and a host `Shutdown` sent into
+/// that churn is lost.
+fn shell_end_ends_bridge(shutdown: &HostShutdown) -> bool {
+    if !shutdown.is_requested() {
+        return false;
+    }
+    if !shutdown.wait_reported(HOLD_FOR_REPORT) {
         eprintln!("[capsem-agent] shutdown report was not written before the bridge closed");
     }
+    true
 }
 
 pub(crate) fn bridge_loop(master_fd: RawFd, vsock_fd: RawFd, shutdown: &HostShutdown) {
@@ -70,6 +78,9 @@ pub(crate) fn bridge_loop(master_fd: RawFd, vsock_fd: RawFd, shutdown: &HostShut
             }
         });
 
+        // Set for one poll period after the PTY hangs up: a hung-up master is
+        // always ready, so polling it again at once would spin.
+        let mut shell_gone = false;
         loop {
             // Poll vsock_fd too so a local shutdown (triggered by the heartbeat
             // detecting host death) wakes us up via POLLHUP. Otherwise we'd sit
@@ -85,7 +96,17 @@ pub(crate) fn bridge_loop(master_fd: RawFd, vsock_fd: RawFd, shutdown: &HostShut
                 ),
             ];
 
-            match poll(&mut poll_fds, PollTimeout::from(1000u16)) {
+            let watched = if std::mem::take(&mut shell_gone) {
+                if shutdown.is_requested() && shell_end_ends_bridge(shutdown) {
+                    break;
+                }
+                &mut poll_fds[1..]
+            } else {
+                &mut poll_fds[..]
+            };
+            let skipped_master = watched.len() == 1;
+
+            match poll(watched, PollTimeout::from(1000u16)) {
                 Ok(0) => continue,
                 Ok(_) => {}
                 Err(nix::errno::Errno::EINTR) => continue,
@@ -102,14 +123,20 @@ pub(crate) fn bridge_loop(master_fd: RawFd, vsock_fd: RawFd, shutdown: &HostShut
                 }
             }
 
+            if skipped_master {
+                continue;
+            }
+
             // Master PTY -> vsock (stdout direction)
             if let Some(revents) = poll_fds[0].revents() {
                 if revents.contains(PollFlags::POLLIN) {
                     match nix::unistd::read(master_fd, &mut buf) {
                         Ok(0) => {
                             eprintln!("[capsem-agent] terminal bridge: pty closed");
-                            hold_for_shutdown_report(shutdown);
-                            break;
+                            if shell_end_ends_bridge(shutdown) {
+                                break;
+                            }
+                            shell_gone = true;
                         }
                         Ok(n) => {
                             if let Err(error) = write_all_fd(vsock_fd, &buf[..n]) {
@@ -119,17 +146,22 @@ pub(crate) fn bridge_loop(master_fd: RawFd, vsock_fd: RawFd, shutdown: &HostShut
                         }
                         Err(nix::errno::Errno::EAGAIN) => {}
                         Err(error) => {
-                            eprintln!("[capsem-agent] terminal bridge: pty read failed: {error}");
-                            hold_for_shutdown_report(shutdown);
-                            break;
+                            if shell_end_ends_bridge(shutdown) {
+                                eprintln!("[capsem-agent] terminal bridge: pty read failed: {error}");
+                                break;
+                            }
+                            shell_gone = true;
                         }
                     }
                 }
-                if revents.intersects(PollFlags::POLLHUP | PollFlags::POLLERR) {
-                    // The usual way a shell's exit shows up: a hangup on the
-                    // master before any read returns zero.
-                    hold_for_shutdown_report(shutdown);
-                    break;
+                // The usual way a shell's exit shows up: a hangup on the
+                // master before any read returns zero. Output still buffered
+                // (POLLIN) is drained first.
+                if revents.intersects(PollFlags::POLLHUP | PollFlags::POLLERR) && !revents.contains(PollFlags::POLLIN) {
+                    if shell_end_ends_bridge(shutdown) {
+                        break;
+                    }
+                    shell_gone = true;
                 }
             }
         }

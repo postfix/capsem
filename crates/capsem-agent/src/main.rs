@@ -598,7 +598,14 @@ fn main() {
                         match recv_host_msg(c_fd) {
                             Ok(HostToGuest::BootConfigDone) => break,
                             Ok(HostToGuest::Shutdown) => {
-                                let _ = nix::sys::signal::kill(child, Signal::SIGTERM);
+                                shutdown::answer_handshake_shutdown(
+                                    child,
+                                    std::time::Duration::from_secs(capsem_proto::SHUTDOWN_GRACE_SECS),
+                                    |message| send_guest_msg(c_fd, message),
+                                );
+                                // The host reads the report once it has taken
+                                // this connection over.
+                                thread::sleep(shutdown::REPORT_WRITE_WAIT);
                                 process::exit(0);
                             }
                             Ok(HostToGuest::BootConfig {

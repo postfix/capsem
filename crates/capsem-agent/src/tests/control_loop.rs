@@ -490,15 +490,16 @@ fn bridge_holds_the_connection_after_the_shell_exits_until_the_report_is_written
     }
 }
 
-/// Without a shutdown in progress the shell's exit ends the bridge at once,
-/// as it always did; the hold is not a general delay.
+/// Without a shutdown in progress there is no report to hold for: once the
+/// shell has gone, the host closing the connection ends the bridge at once,
+/// inside the bound a held one would sit out.
 #[test]
-fn bridge_ends_at_once_on_shell_exit_when_no_shutdown_is_in_progress() {
+fn a_bridge_without_a_shell_is_not_held_when_no_shutdown_is_in_progress() {
     use std::os::unix::io::IntoRawFd;
     use std::os::unix::net::UnixStream;
 
     let (master_host, master_guest) = UnixStream::pair().unwrap();
-    let (_vsock_host, vsock_guest) = UnixStream::pair().unwrap();
+    let (vsock_host, vsock_guest) = UnixStream::pair().unwrap();
     let master_fd = master_guest.into_raw_fd();
     let vsock_fd = vsock_guest.into_raw_fd();
     let (done_tx, done_rx) = std::sync::mpsc::channel();
@@ -507,9 +508,10 @@ fn bridge_ends_at_once_on_shell_exit_when_no_shutdown_is_in_progress() {
         done_tx.send(()).unwrap();
     });
     drop(master_host);
+    drop(vsock_host);
     done_rx
         .recv_timeout(std::time::Duration::from_secs(2))
-        .expect("the bridge did not return after the shell exited");
+        .expect("the bridge did not return after the host closed the connection");
     bridge.join().unwrap();
     unsafe {
         libc::close(master_fd);

@@ -143,3 +143,24 @@ fn host_shutdown_already_reported_does_not_wait() {
     assert!(shutdown.wait_reported(Duration::from_secs(5)));
     assert!(started.elapsed() < Duration::from_millis(100));
 }
+
+/// A `Shutdown` can reach a guest that is still in its reconnect handshake. It
+/// owes the same sync and report there; `BootReady` comes first so that the
+/// host finishes its handshake and hears the report.
+#[test]
+fn a_shutdown_during_the_reconnect_handshake_ends_the_shell_and_reports() {
+    let (_child, pid) = spawn("exec sleep 300");
+    let mut sent = Vec::new();
+    answer_handshake_shutdown(pid, Duration::from_secs(5), |message| {
+        if matches!(message, capsem_proto::GuestToHost::ShutdownComplete) {
+            assert_eq!(
+                waitpid(pid, Some(WaitPidFlag::WNOHANG)),
+                Err(nix::errno::Errno::ECHILD),
+                "reported before the shell was gone"
+            );
+        }
+        sent.push(format!("{message:?}"));
+        Ok(())
+    });
+    assert_eq!(sent, ["BootReady", "ShutdownComplete"]);
+}
