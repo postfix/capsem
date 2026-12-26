@@ -767,3 +767,63 @@ fn reentrant_directory_observation_never_shares_the_outer_scan_offset() {
         .unwrap();
     assert_eq!(visits, 2);
 }
+
+/// Three files in a fresh root, for the listings that change under their walk.
+fn three_files() -> Tree {
+    let tree = tree();
+    for name in ["a", "b", "c"] {
+        std::fs::write(tree.root_path.join(name), name).unwrap();
+    }
+    tree
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+}
+
+#[test]
+fn a_reporting_listing_names_each_entry_it_cannot_examine() {
+    let tree = three_files();
+    let mut seen = Vec::new();
+    let mut refused = Vec::new();
+    tree.root
+        .visit_entries_reporting(
+            |entry| {
+                // Listable but not searchable: the names are still read, and
+                // every later stat is refused.
+                set_mode(&tree.root_path, 0o444);
+                seen.push(entry.name);
+                Ok(true)
+            },
+            |name, error| refused.push((name.to_owned(), error.kind())),
+        )
+        .unwrap();
+    set_mode(&tree.root_path, 0o755);
+
+    assert_eq!(seen.len(), 1);
+    assert_eq!(refused.len(), 2);
+    assert!(refused.iter().all(|(_, kind)| *kind == io::ErrorKind::PermissionDenied));
+    let mut names: Vec<_> = refused.into_iter().map(|(name, _)| name).chain(seen).collect();
+    names.sort();
+    assert_eq!(names, ["a", "b", "c"]);
+}
+
+#[test]
+fn a_reporting_listing_stays_quiet_about_entries_that_are_gone() {
+    let tree = three_files();
+    let mut seen = 0;
+    let mut refused = 0;
+    tree.root
+        .visit_entries_reporting(
+            |entry| {
+                for name in ["a", "b", "c"].into_iter().filter(|name| entry.name != *name) {
+                    let _ = std::fs::remove_file(tree.root_path.join(name));
+                }
+                seen += 1;
+                Ok(true)
+            },
+            |_, _| refused += 1,
+        )
+        .unwrap();
+    assert_eq!((seen, refused), (1, 0));
+}

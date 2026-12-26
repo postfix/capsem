@@ -738,7 +738,19 @@ impl ContainedDir {
     /// Returning `false` stops the walk. Callers that inspect or clean a
     /// potentially large managed directory can therefore keep constant
     /// memory rather than materializing every name first.
-    pub fn visit_entries(&self, mut visit: impl FnMut(ContainedEntry) -> io::Result<bool>) -> io::Result<()> {
+    pub fn visit_entries(&self, visit: impl FnMut(ContainedEntry) -> io::Result<bool>) -> io::Result<()> {
+        self.visit_entries_reporting(visit, |_, _| {})
+    }
+
+    /// [`Self::visit_entries`] that also names each entry it could list but
+    /// not examine, for a caller that must not take such an entry as absent.
+    /// An entry removed since it was listed is gone, and is not reported. A
+    /// listing that fails, at the start or partway, is the returned error.
+    pub fn visit_entries_reporting(
+        &self,
+        mut visit: impl FnMut(ContainedEntry) -> io::Result<bool>,
+        mut unreadable: impl FnMut(&OsStr, io::Error),
+    ) -> io::Result<()> {
         let mut directory = self.directory_stream()?;
         for entry in directory.iter() {
             let entry = entry?;
@@ -746,8 +758,13 @@ impl ContainedDir {
             if name == "." || name == ".." {
                 continue;
             }
-            let Ok(stat) = fstatat(Some(self.fd.as_raw_fd()), name, AtFlags::AT_SYMLINK_NOFOLLOW) else {
-                continue;
+            let stat = match fstatat(Some(self.fd.as_raw_fd()), name, AtFlags::AT_SYMLINK_NOFOLLOW) {
+                Ok(stat) => stat,
+                Err(Errno::ENOENT) => continue,
+                Err(error) => {
+                    unreadable(name, error.into());
+                    continue;
+                }
             };
             if !visit(ContainedEntry {
                 name: name.to_owned(),
