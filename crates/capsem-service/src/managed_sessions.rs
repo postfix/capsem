@@ -216,6 +216,18 @@ impl ManagedLifecycle {
         let container = request.container.clone();
         let attach = request.attach;
         let request = request.clone();
+        let prepared = match crate::host_mounts::prepare(
+            &self.state,
+            binding.id(),
+            &request.mounts,
+            crate::host_mounts::CREATE_LIMIT,
+        )
+        .await
+        .map_err(|refusal| app_error(refusal.0))?
+        {
+            crate::host_mounts::Prepared::Mounts(prepared) => prepared,
+            crate::host_mounts::Prepared::AlreadyRunning => anyhow::bail!("managed VM is already running"),
+        };
         let _vz = self.state.lifecycle.vz.read().await;
         let _host = vm_lifecycle::acquire_vz_host_lock(startup::VzHostLockMode::Shared)
             .await
@@ -258,6 +270,9 @@ impl ManagedLifecycle {
                             replace_image: request.container.is_some(),
                         }),
                         description: None,
+                        mounts: request.mounts,
+                        workdir: request.container.and_then(|container| container.workdir),
+                        prepared: Some(prepared),
                     },
                     binding.generation(),
                 )

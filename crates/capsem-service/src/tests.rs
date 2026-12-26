@@ -171,6 +171,8 @@ pub(crate) fn test_state(
         host_stats: Mutex::new(Default::default()),
         last_defunct_reconcile_ms: AtomicU64::new(0),
         containers: Default::default(),
+        // A home of its own: tests never apply the rules to the real one.
+        host_mounts: host_mounts::HostMounts::new(vec![run_dir.parent().unwrap().join("home")], None, Vec::new()),
         storage_diagnostics_cache: BoundedCache::new(
             "service.storage_diagnostics",
             capsem_proto::CACHE_SERVICE_STORAGE_DIAGNOSTICS_ENTRIES,
@@ -329,6 +331,8 @@ pub(crate) fn test_instance() -> InstanceInfo {
         env: None,
         labels: None,
         forked_from: None,
+        mounts: Vec::new(),
+        workdir: None,
     }
 }
 
@@ -675,7 +679,19 @@ pub(crate) fn test_persistent_entry(name: &str, session_dir: PathBuf) -> Persist
         checkpoint_path: None,
         env: None,
         labels: None,
+        mounts: Vec::new(),
+        workdir: None,
     }
+}
+
+/// The producer with a new spawn generation.
+pub(crate) fn provision_new(state: &Arc<ServiceState>, options: ProvisionOptions) -> anyhow::Result<()> {
+    state.provision_sandbox_generation(options, capsem_crypto::uuid_v4())
+}
+
+/// A start as the tests of its producer ask for it: no overrides, no mounts.
+pub(crate) fn resume_stopped(state: &Arc<ServiceState>, id: &str) -> anyhow::Result<String> {
+    state.resume_sandbox(id, None, None, None, None)
 }
 
 pub(crate) fn test_provision_options<'a>(id: &'a str, name: &'a str) -> ProvisionOptions<'a> {
@@ -692,6 +708,9 @@ pub(crate) fn test_provision_options<'a>(id: &'a str, name: &'a str) -> Provisio
         labels: None,
         from: None,
         description: None,
+        mounts: Vec::new(),
+        workdir: None,
+        prepared: None,
     }
 }
 
@@ -739,7 +758,7 @@ mod vm_info;
 
 pub(crate) use assets_registry::make_state_in;
 use settings_files::make_test_state_with_tempdir_at;
-pub(crate) use settings_files::{install_empty_settings_env, EnvVarGuard};
+pub(crate) use settings_files::{install_empty_settings_env, EnvVarGuard, SettingsEnvGuard};
 use update_routes::decode_response_json;
 
 #[test]

@@ -124,7 +124,7 @@ async fn saved_mcp_catalog_configuration_records_the_verified_launch_definition(
         review["proposed"]["specification"]["mcps"]["catalog_configuration"]["review"],
         *config
     );
-    crate::environment_launch::validate_selection(&fx.state, &revision, false)
+    crate::environment_launch::validate_selection(&fx.state, &revision, false, &[])
         .await
         .unwrap();
 

@@ -59,9 +59,11 @@ async fn fork_owned(
 
     // Find source: running instance or stopped persistent VM. A fork boots
     // the source's own images, so it inherits the source's asset pins.
+    let (mounts, workdir);
     let (session_dir, asset_pins, ram_mb, cpus, base_version, source_labels, uds_path, environment) = {
         let instances = state.instances.lock().unwrap();
         if let Some(i) = instances.get(&id) {
+            (mounts, workdir) = (i.mounts.clone(), i.workdir.clone());
             (
                 i.session_dir.clone(),
                 i.asset_pins.clone(),
@@ -81,6 +83,7 @@ async fn fork_owned(
             state
                 .validate_persistent_entry(&p)
                 .map_err(|e| AppError::new(StatusCode::PRECONDITION_FAILED, e.to_string()))?;
+            (mounts, workdir) = (p.mounts, p.workdir);
             (
                 p.session_dir,
                 p.asset_pins,
@@ -146,6 +149,9 @@ async fn fork_owned(
         checkpoint_path: None,
         env: None,
         labels,
+        // A fork gets no mounts, so no start directory inside one either.
+        mounts: Vec::new(),
+        workdir: capsem_api::carried_workdir(workdir.as_deref(), &mounts, &[]),
     };
     let publication = state
         .off_worker(move |state| state.persistent_registry.lock().unwrap().register(entry))

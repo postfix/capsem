@@ -15,13 +15,25 @@ pub fn by_name(name: &str) -> io::Result<Option<Account>> {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, "invalid account name"));
     }
     nix::unistd::User::from_name(name)
+        .map(|account| account.map(Account::from))
         .map_err(super::errno::io)
-        .map(|account| {
-            account.map(|account| Account {
-                uid: account.uid.as_raw(),
-                home: account.dir,
-            })
-        })
+}
+
+/// The account of a numeric user ID, with the same blocking caveat as
+/// [`by_name`].
+pub fn by_uid(uid: u32) -> io::Result<Option<Account>> {
+    nix::unistd::User::from_uid(nix::unistd::Uid::from_raw(uid))
+        .map(|account| account.map(Account::from))
+        .map_err(super::errno::io)
+}
+
+impl From<nix::unistd::User> for Account {
+    fn from(account: nix::unistd::User) -> Self {
+        Self {
+            uid: account.uid.as_raw(),
+            home: account.dir,
+        }
+    }
 }
 
 #[cfg(test)]

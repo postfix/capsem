@@ -157,6 +157,11 @@ async fn start_and_serve(args: Args, run_dir: PathBuf, on_ready: impl FnOnce(Arc
     let ledger_binary = args
         .ledger_binary
         .unwrap_or_else(|| find_sibling_binary("capsem-ledger"));
+    let gateway_binary = args.gateway_binary.clone();
+    let host_mounts = host_mounts::HostMounts::discover(vec![
+        ledger_binary.clone(),
+        gateway_binary.unwrap_or_else(|| find_sibling_binary("capsem-gateway")),
+    ]);
     let assets_base_dir = args
         .assets_dir
         .unwrap_or_else(|| run_dir.parent().unwrap().join("assets"));
@@ -304,6 +309,7 @@ async fn start_and_serve(args: Args, run_dir: PathBuf, on_ready: impl FnOnce(Arc
         host_stats: Mutex::new(Default::default()),
         last_defunct_reconcile_ms: AtomicU64::new(0),
         containers: Default::default(),
+        host_mounts,
         storage_diagnostics_cache: BoundedCache::new(
             "service.storage_diagnostics",
             capsem_proto::CACHE_SERVICE_STORAGE_DIAGNOSTICS_ENTRIES,

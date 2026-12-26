@@ -190,6 +190,8 @@ fn resolve_rejects_symlink_escape() {
             env: None,
             labels: None,
             forked_from: None,
+            mounts: Vec::new(),
+            workdir: None,
         },
     );
 
@@ -232,6 +234,8 @@ fn resolve_valid_path_inside_workspace() {
             env: None,
             labels: None,
             forked_from: None,
+            mounts: Vec::new(),
+            workdir: None,
         },
     );
 

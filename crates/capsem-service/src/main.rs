@@ -39,6 +39,7 @@ mod gateway_channel;
 mod gateway_grant;
 mod guest_lifecycle;
 mod host_ledger;
+mod host_mounts;
 mod instance;
 mod instance_reaper;
 mod managed_routes;
@@ -276,6 +277,7 @@ pub struct ServiceState {
     last_defunct_reconcile_ms: AtomicU64,
     /// Container workloads being set up or running, by VM id.
     containers: container_setup::ContainerSetups,
+    host_mounts: host_mounts::HostMounts,
     /// Session storage diagnostics cached by session directory. These values
     /// describe the rootfs image path/size and host filesystem for status/info
     /// routes; repeated polling must not stat the filesystem on every sample.
@@ -359,6 +361,10 @@ pub struct ProvisionOptions<'a> {
     pub labels: Option<std::collections::HashMap<String, String>>,
     pub from: Option<CloneFrom>,
     pub description: Option<String>,
+    mounts: Vec<capsem_api::HostMount>,
+    workdir: Option<String>,
+    /// The reserved folders of `mounts`; `None` only without mounts.
+    prepared: Option<host_mounts::PreparedMounts>,
 }
 
 /// The persistent session a new one is cloned from (`--from`).

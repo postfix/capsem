@@ -23,6 +23,7 @@ fn append_labels_fingerprint(out: &mut String, labels: Option<&HashMap<String, S
 }
 
 /// Cheap key over every field /vms/list returns; list_lifecycle reuses the cached response while it is unchanged.
+/// The mounts of a VM ID never change, so the ID stands for them.
 pub(crate) fn list_response_fingerprint(state: &ServiceState) -> String {
     use std::fmt::Write as _;
 

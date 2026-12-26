@@ -228,3 +228,66 @@ async fn post_spawn_failure_reaps_owned_child_before_publishing_retirement() {
     assert!(unrelated.try_wait().unwrap().is_none());
     unrelated.kill().await.unwrap();
 }
+
+fn holds_mounts(state: &crate::ServiceState) -> Option<bool> {
+    state.host_mounts.held_until_exit("vm")
+}
+
+#[tokio::test]
+async fn mounts_are_held_while_the_process_runs_and_released_when_it_has_exited() {
+    let state = crate::tests::make_test_state();
+    let generation = capsem_crypto::uuid_v4();
+    let registration = state.retirements.register("vm", generation).unwrap();
+    let mut registration = registration.with_mounts(state.host_mounts.reserve_for_test("vm"));
+    assert_eq!(holds_mounts(&state), Some(false), "still starting");
+    let mut child = sleeper();
+    let reaper = tokio::spawn(async move {
+        registration.wait_child(&mut child).await.unwrap();
+        registration.complete();
+    });
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while holds_mounts(&state) != Some(true) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the wait for the child marks them registered");
+    // The process is still running, as during a slow stop.
+    assert!(state.retirements.is_live("vm", generation).unwrap());
+    state.retirements.signal("vm", generation, Signal::Kill).await.unwrap();
+    reaper.await.unwrap();
+    assert_eq!(holds_mounts(&state), None);
+}
+
+#[tokio::test]
+async fn mounts_are_released_by_the_exit_even_when_broker_cleanup_fails() {
+    let state = crate::tests::make_test_state();
+    let broker = tokio::spawn(async {
+        crate::upstream_broker::BrokerCompletion {
+            cleanup_confirmed: false,
+            protocol_result: Ok(()),
+        }
+    });
+    let mut registration = state
+        .retirements
+        .register("vm", capsem_crypto::uuid_v4())
+        .unwrap()
+        .with_mounts(state.host_mounts.reserve_for_test("vm"))
+        .with_brokers([broker]);
+    let mut child = tokio::process::Command::new("/usr/bin/true").spawn().unwrap();
+    assert!(registration.wait_child(&mut child).await.is_err());
+    assert_eq!(holds_mounts(&state), None);
+}
+
+#[tokio::test]
+async fn mounts_stay_reserved_when_the_wait_never_succeeded() {
+    let state = crate::tests::make_test_state();
+    let registration = state
+        .retirements
+        .register("vm", capsem_crypto::uuid_v4())
+        .unwrap()
+        .with_mounts(state.host_mounts.reserve_for_test("vm"));
+    // What an owner does when the wait for its child fails.
+    drop(registration);
+    assert!(state.host_mounts.is_stuck("vm"));
+}

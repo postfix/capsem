@@ -57,6 +57,8 @@ pub const GUEST_WORKSPACE: &str = "/root";
 /// Warm restore loses original VirtioFS file/directory handles after owner
 /// replacement. Keep all clients and owners on the same release capability
 /// until https://github.com/google/capsem/issues/378 is resolved.
+/// Whoever enables it must also hide suspend in the available actions of a VM
+/// with mounted host folders, which cannot be suspended.
 pub fn warm_suspend_available() -> bool {
     false
 }

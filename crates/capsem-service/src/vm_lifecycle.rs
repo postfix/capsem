@@ -463,6 +463,12 @@ pub(super) async fn suspend_registered_vm(
                 "ephemeral VMs cannot be suspended (persist first)".into(),
             ));
         }
+        if !i.mounts.is_empty() {
+            return Err(AppError::new(
+                StatusCode::CONFLICT,
+                "a VM with mounted host folders cannot be suspended".into(),
+            ));
+        }
         if !capsem_proto::warm_suspend_available() {
             return Err(AppError::new(
                 StatusCode::NOT_IMPLEMENTED,
@@ -730,6 +736,7 @@ pub(super) async fn handle_persist(
 
     let _selection = state.policy_mutation.begin().await;
     // Find the running ephemeral instance
+    let (mounts, workdir);
     let (live_session_dir, asset_pins, ram_mb, cpus, base_version, forked_from, env, generation, labels, environment) = {
         let instances = state.instances.lock().unwrap();
         let i = instances.get(&id).ok_or_else(|| AppError::vm_not_found(&id))?;
@@ -739,6 +746,7 @@ pub(super) async fn handle_persist(
                 format!("VM \"{}\" is already persistent", id),
             ));
         }
+        (mounts, workdir) = (i.mounts.clone(), i.workdir.clone());
         let result = (
             i.session_dir.clone(),
             i.asset_pins.clone(),
@@ -800,6 +808,8 @@ pub(super) async fn handle_persist(
         checkpoint_path: None,
         env,
         labels,
+        mounts,
+        workdir,
     };
     let claim_state = Arc::clone(&state);
     tokio::task::spawn_blocking(move || claim_persistent_name(&claim_state, entry))

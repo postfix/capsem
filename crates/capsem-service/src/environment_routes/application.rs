@@ -87,7 +87,7 @@ pub(super) async fn preview_restart(
 }
 
 pub(super) async fn validate(state: &Arc<ServiceState>, review: ReviewedEnvironmentChange) -> Result<Plan, Error> {
-    let (owner, binding, session_dir, persistent) = {
+    let (owner, binding, session_dir, persistent, mounts) = {
         let instances = state.instances.lock().unwrap();
         let instance = instances.get(&review.target.session_id).ok_or(Error::Conflict)?;
         let binding = reviewed_binding(instance, &review.target.generation, &review.base).ok_or(Error::Conflict)?;
@@ -97,11 +97,14 @@ pub(super) async fn validate(state: &Arc<ServiceState>, review: ReviewedEnvironm
             binding.clone(),
             instance.session_dir.clone(),
             instance.persistent,
+            instance.mounts.clone(),
         );
         drop(instances);
         snapshot
     };
     owner.validate(state, false).map_err(|_| Error::Conflict)?;
+    crate::host_mounts::refuse_repositories(&mounts, &review.specification.repositories)
+        .map_err(|refusal| Error::MountTarget(refusal.0.body.error))?;
     let original = state
         .environments
         .load_revision(&binding.boot.environment_id, &binding.boot.revision_id)

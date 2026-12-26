@@ -65,10 +65,13 @@ async fn cancelled_managed_source_producer_rechecks_cancellation_after_selection
     let contended = state.policy_mutation.contended.notified();
     let producer_state = state.clone();
     let producer = tokio::task::spawn_blocking(move || {
-        producer_state.provision_sandbox(ProvisionOptions {
-            from: Some(from),
-            ..test_provision_options("clone-target", "clone-target")
-        })
+        producer_state.provision_sandbox_generation(
+            ProvisionOptions {
+                from: Some(from),
+                ..test_provision_options("clone-target", "clone-target")
+            },
+            capsem_crypto::uuid_v4(),
+        )
     });
     tokio::time::timeout(std::time::Duration::from_secs(5), contended)
         .await
@@ -85,10 +88,13 @@ async fn cancelled_managed_source_producer_rechecks_cancellation_after_selection
 fn clone_source_expectation_is_consumed_by_the_actual_producer_before_target_allocation() {
     let (state, _directory, from) = stale_source();
     let failure = state
-        .provision_sandbox(ProvisionOptions {
-            from: Some(from),
-            ..test_provision_options("clone-target", "clone-target")
-        })
+        .provision_sandbox_generation(
+            ProvisionOptions {
+                from: Some(from),
+                ..test_provision_options("clone-target", "clone-target")
+            },
+            capsem_crypto::uuid_v4(),
+        )
         .unwrap_err();
     let refusal = failure.downcast_ref::<crate::lifecycle_readiness::SelectionRefusal>();
     assert!(
@@ -132,10 +138,13 @@ fn source_identity_and_each_expectation_field_are_matched_before_legacy_validati
                 _ => {}
             }
             let error = state
-                .provision_sandbox(ProvisionOptions {
-                    from: Some(from),
-                    ..test_provision_options("clone-target", "clone-target")
-                })
+                .provision_sandbox_generation(
+                    ProvisionOptions {
+                        from: Some(from),
+                        ..test_provision_options("clone-target", "clone-target")
+                    },
+                    capsem_crypto::uuid_v4(),
+                )
                 .unwrap_err();
             if field == "match" || (field == "alias" && by_id) {
                 assert!(
@@ -329,10 +338,13 @@ async fn reclaiming_a_stale_source_requires_a_new_source_expectation() {
     // Its source owner disappears between the first and second comparisons.
     let error = state
         .off_worker(move |state| {
-            state.provision_sandbox(ProvisionOptions {
-                from: Some(from),
-                ..test_provision_options(&target, "clone-target")
-            })
+            state.provision_sandbox_generation(
+                ProvisionOptions {
+                    from: Some(from),
+                    ..test_provision_options(&target, "clone-target")
+                },
+                capsem_crypto::uuid_v4(),
+            )
         })
         .await
         .unwrap()

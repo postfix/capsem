@@ -1,4 +1,5 @@
 use super::*;
+use crate::host_mounts::{prepare, Prepared, CREATE_LIMIT};
 
 pub(crate) async fn handle_provision(
     actor: crate::caller_auth::AuthenticatedActor,
@@ -20,7 +21,9 @@ pub(crate) async fn handle_provision(
         return AppError::new(StatusCode::CONFLICT, error.to_string()).into_response();
     }
     if let Some(reference) = &payload.environment {
-        if let Err(error) = crate::environment_launch::validate_selection(&state, reference, payload.attach).await {
+        if let Err(error) =
+            crate::environment_launch::validate_selection(&state, reference, payload.attach, &payload.mounts).await
+        {
             return error.into_response();
         }
     }
@@ -52,8 +55,20 @@ pub(crate) async fn handle_provision(
 
 async fn provision(
     state: Arc<ServiceState>,
+    payload: ProvisionRequest,
+    delegate: Option<Arc<capsem_core::agent_access::Grant>>,
+) -> Result<Json<ProvisionResponse>, AppError> {
+    // Before any session state exists.
+    let checked = crate::host_mounts::check_request(&state, &payload).await?;
+    provision_checked(state, payload, delegate, checked).await
+}
+
+/// The create of a request whose mounts `checked` holds.
+pub(crate) async fn provision_checked(
+    state: Arc<ServiceState>,
     mut payload: ProvisionRequest,
     delegate: Option<Arc<capsem_core::agent_access::Grant>>,
+    checked: crate::host_mounts::CheckedMounts,
 ) -> Result<Json<ProvisionResponse>, AppError> {
     validate_vm_labels(payload.labels.as_ref()).map_err(|e| AppError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
     let labels = non_empty_labels(payload.labels.clone());
@@ -127,6 +142,11 @@ async fn provision(
             replace_image: payload.container.is_some(),
         });
         let payload_persistent = persistent;
+        let mounts = checked.mounts.clone();
+        let workdir = payload
+            .container
+            .as_ref()
+            .and_then(|container| container.workdir.clone());
         let attempt = attempt_num.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
         async move {
             // Before retry attempts (>1), clear any state the prior
@@ -157,6 +177,16 @@ async fn provision(
                 warn!(id, attempt, "retrying provision after launchd-cleanup transient");
             }
 
+            // A failed attempt's process may still hold the folders.
+            let prepared = match prepare(&state, &id, &mounts, CREATE_LIMIT).await {
+                Ok(Prepared::Mounts(prepared)) => prepared,
+                Ok(Prepared::AlreadyRunning) => {
+                    let running = format!("VM \"{name}\" is already running");
+                    return Some(Err(AppError::new(StatusCode::CONFLICT, running)));
+                }
+                Err(refusal) => return Some(Err(refusal.0)),
+            };
+
             let outcome = provision_attempt(
                 &state,
                 &id,
@@ -169,6 +199,10 @@ async fn provision(
                 payload_labels,
                 payload_from,
                 environment,
+                mounts,
+                workdir,
+                prepared,
+                capsem_crypto::uuid_v4(),
             )
             .await;
             // Log structured context BEFORE losing the outcome to classify_*.
@@ -203,7 +237,9 @@ async fn provision(
     match result {
         Ok(Ok(_)) => {
             let created = finish_create(&state, &id, &networks, payload.container, payload.attach).await;
-            settle_ownership(&state, &id, ownership, created).await.map(Json)
+            let mut response = settle_ownership(&state, &id, ownership, created).await?;
+            response.warnings = checked.warnings;
+            Ok(Json(response))
         }
         Ok(Err(app_err)) => Err(app_err),
         Err(timed_out) => {

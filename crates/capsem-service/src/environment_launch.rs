@@ -452,6 +452,7 @@ pub(crate) async fn validate_selection(
     state: &std::sync::Arc<ServiceState>,
     reference: &capsem_api::environments::EnvironmentRevisionReference,
     attach: bool,
+    mounts: &[capsem_api::HostMount],
 ) -> Result<(), crate::AppError> {
     use axum::http::StatusCode;
     let selected = launch_specification(state, reference).await?;
@@ -459,6 +460,12 @@ pub(crate) async fn validate_selection(
         return Err(crate::AppError::new(
             StatusCode::BAD_REQUEST,
             "attached environment execution requires an image".into(),
+        ));
+    }
+    if !mounts.is_empty() && selected.image.is_none() {
+        return Err(crate::AppError::new(
+            StatusCode::BAD_REQUEST,
+            "a mount needs an image workload, and this environment has no image".into(),
         ));
     }
     validate_preparation(&selected)

@@ -66,6 +66,12 @@ pub struct PersistentVmEntry {
     /// Key-value metadata labels attached at creation.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub labels: Option<HashMap<String, String>>,
+    /// Host folders shared with this VM, with canonical sources.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<capsem_api::HostMount>,
+    /// Where the image workload starts, in place of the image's directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

@@ -30,8 +30,8 @@ async fn attached_selection_requires_an_image_before_allocating_an_owner() {
         environment_id: id(1),
         revision_id: id(2),
     };
-    validate_selection(&state, &selected, false).await.unwrap();
-    let error = validate_selection(&state, &selected, true).await.unwrap_err();
+    validate_selection(&state, &selected, false, &[]).await.unwrap();
+    let error = validate_selection(&state, &selected, true, &[]).await.unwrap_err();
     assert_eq!(error.status, axum::http::StatusCode::BAD_REQUEST);
     assert!(error.into_message().contains("requires an image"));
     assert!(state.instances.lock().unwrap().is_empty());

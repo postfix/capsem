@@ -29,6 +29,7 @@ pub(super) fn running_sandbox_info(i: &InstanceInfo) -> SandboxInfo {
     info.version = Some(i.base_version.clone());
     info.forked_from = i.forked_from.clone();
     info.labels = non_empty_labels(i.labels.clone());
+    info.mounts = i.mounts.clone();
     info.uptime_secs = Some(i.start_time.elapsed().as_secs());
     info.can_resume = false;
     info.refresh_available_actions();
@@ -68,6 +69,7 @@ pub(super) fn inactive_sandbox_info(
     info.forked_from = entry.forked_from.clone();
     info.description = entry.description.clone();
     info.labels = non_empty_labels(entry.labels.clone());
+    info.mounts = entry.mounts.clone();
     info.can_resume = can_resume;
     if can_resume {
         info.resume_blocked_reason = None;

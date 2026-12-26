@@ -52,6 +52,15 @@ async fn resume_owned(
             capsem_proto::WARM_SUSPEND_UNAVAILABLE.into(),
         ));
     }
+    // Before any lock or launch permit: an earlier process may be waited for.
+    let mounts = find_persistent_entry_by_route_id(&state, &id).map_or_else(Vec::new, |entry| entry.mounts);
+    let prepared = match crate::host_mounts::prepare(&state, &id, &mounts, crate::host_mounts::RESUME_LIMIT)
+        .await
+        .map_err(|refusal| refusal.0)?
+    {
+        crate::host_mounts::Prepared::Mounts(prepared) => Some(prepared),
+        crate::host_mounts::Prepared::AlreadyRunning => None,
+    };
     let _launch = state
         .lifecycle
         .admit()
@@ -67,7 +76,7 @@ async fn resume_owned(
     // child: all blocking, all off the worker.
     let resume_id = id.clone();
     match state
-        .off_worker(move |state| state.resume_sandbox(&resume_id, None, None, request.expected.as_ref()))
+        .off_worker(move |state| state.resume_sandbox(&resume_id, None, None, request.expected.as_ref(), prepared))
         .await?
     {
         Ok(resumed_id) => {

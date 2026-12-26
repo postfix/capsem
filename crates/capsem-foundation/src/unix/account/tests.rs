@@ -36,3 +36,10 @@ fn authoritative_lookup_ignores_inherited_home_in_real_child() {
         .unwrap()
         .success());
 }
+
+#[test]
+fn the_current_uid_resolves_to_the_same_account_as_its_name() {
+    let actual = nix::unistd::User::from_uid(nix::unistd::getuid()).unwrap().unwrap();
+    let resolved = by_uid(actual.uid.as_raw()).unwrap().unwrap();
+    assert_eq!(resolved, by_name(&actual.name).unwrap().unwrap());
+}

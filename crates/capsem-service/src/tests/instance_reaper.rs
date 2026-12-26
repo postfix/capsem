@@ -205,20 +205,26 @@ async fn aborted_reaper_never_reports_generation_retired() {
 #[test]
 fn provision_persistent_validates_name() {
     let state = make_test_state();
-    let result = state.provision_sandbox(ProvisionOptions {
-        environment: None,
-        id: "../evil",
-        name: "../evil",
-        ram_mb: 2048,
-        cpus: 2,
-        scratch_disk_size_gb: 16,
-        version_override: None,
-        persistent: true,
-        env: None,
-        labels: None,
-        from: None,
-        description: None,
-    });
+    let result = state.provision_sandbox_generation(
+        ProvisionOptions {
+            environment: None,
+            id: "../evil",
+            name: "../evil",
+            ram_mb: 2048,
+            cpus: 2,
+            scratch_disk_size_gb: 16,
+            version_override: None,
+            persistent: true,
+            env: None,
+            labels: None,
+            from: None,
+            description: None,
+            mounts: Vec::new(),
+            workdir: None,
+            prepared: None,
+        },
+        capsem_crypto::uuid_v4(),
+    );
     assert!(result.is_err());
     let err = result.unwrap_err().to_string();
     assert!(
@@ -238,21 +244,27 @@ fn accepted_restart_refuses_both_launch_paths_before_any_session_mutation() {
         .lifecycle
         .begin_restart(|| !state.instances.lock().unwrap().is_empty())
         .unwrap();
-    let provision = state.provision_sandbox(ProvisionOptions {
-        environment: None,
-        id: "never-started",
-        name: "never-started",
-        ram_mb: 2048,
-        cpus: 2,
-        scratch_disk_size_gb: 16,
-        version_override: None,
-        persistent: true,
-        env: None,
-        labels: None,
-        from: None,
-        description: None,
-    });
-    let resume = state.resume_sandbox("never-started", None, None, None);
+    let provision = state.provision_sandbox_generation(
+        ProvisionOptions {
+            environment: None,
+            id: "never-started",
+            name: "never-started",
+            ram_mb: 2048,
+            cpus: 2,
+            scratch_disk_size_gb: 16,
+            version_override: None,
+            persistent: true,
+            env: None,
+            labels: None,
+            from: None,
+            description: None,
+            mounts: Vec::new(),
+            workdir: None,
+            prepared: None,
+        },
+        capsem_crypto::uuid_v4(),
+    );
+    let resume = state.resume_sandbox("never-started", None, None, None, None);
     for error in [provision.unwrap_err(), resume.unwrap_err()] {
         assert_eq!(
             error.downcast_ref::<capsem_service::lifecycle::RestartDenied>(),

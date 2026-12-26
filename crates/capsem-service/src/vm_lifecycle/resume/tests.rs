@@ -239,7 +239,7 @@ async fn stale_owner_reconciliation_is_followed_by_a_second_expectation_check() 
         .lifecycle_selection(&id, capsem_api::VmLifecycleIntent::Start)
         .unwrap();
     let failure = state
-        .off_worker(move |state| state.resume_sandbox(&id, None, None, Some(&expected)))
+        .off_worker(move |state| state.resume_sandbox(&id, None, None, Some(&expected), None))
         .await
         .unwrap()
         .unwrap_err()

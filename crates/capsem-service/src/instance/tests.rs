@@ -182,6 +182,9 @@ fn nil_selected_generation_refuses_provision_before_any_session_side_effect() {
             labels: None,
             from: None,
             description: None,
+            mounts: Vec::new(),
+            workdir: None,
+            prepared: None,
         },
         uuid::Uuid::nil(),
     );

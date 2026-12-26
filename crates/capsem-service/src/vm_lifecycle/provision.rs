@@ -4,10 +4,6 @@ use super::*;
 mod tests;
 
 impl ServiceState {
-    pub(crate) fn provision_sandbox(self: &Arc<Self>, options: ProvisionOptions) -> Result<()> {
-        self.provision_sandbox_generation(options, capsem_crypto::uuid_v4())
-    }
-
     pub(crate) fn provision_sandbox_generation(
         self: &Arc<Self>,
         options: ProvisionOptions,
@@ -28,7 +24,15 @@ impl ServiceState {
             labels,
             from,
             description,
+            mounts,
+            workdir,
+            prepared,
         } = options;
+        // Without its reservations a mount would be shared unchecked.
+        anyhow::ensure!(
+            prepared.as_ref().map_or(&[][..], |prepared| prepared.mounts()) == mounts.as_slice(),
+            "the mounts were not prepared for this start"
+        );
         let labels = non_empty_labels(labels);
         // The blocking producer owns this boundary, including while an HTTP
         // waiter disappears. The expectation is matching data, never authority.
@@ -141,6 +145,7 @@ impl ServiceState {
             environment.is_none() || env.is_none(),
             "saved environment cannot include inline guest variables"
         );
+        crate::host_mounts::refuse_environment_repositories(self, &mounts, environment.as_ref())?;
 
         // If cloning from a source sandbox, inherit its base_version.
         let version = if let Some(ref entry) = source_entry {
@@ -180,6 +185,9 @@ impl ServiceState {
         let _ = std::fs::create_dir_all(uds_path.parent().unwrap());
         let _ = std::fs::create_dir_all(&session_dir);
 
+        // A `--from` clone that boots another image drops the carried one.
+        let mut image_dropped = false;
+
         // If cloning from a source sandbox, clone its state into the new session directory
         if let Some(ref entry) = source_entry {
             info!(from = entry.name, session_dir = %session_dir.display(), "cloning session from source sandbox");
@@ -195,19 +203,28 @@ impl ServiceState {
                 ))
                 .map_err(anyhow::Error::msg)
                 .context("failed to clone sandbox state")?;
-            let replace_carried = from.as_ref().is_some_and(|clone| clone.replace_image)
+            image_dropped = from.as_ref().is_some_and(|clone| clone.replace_image)
                 || environment.as_ref().is_some_and(|selected| {
                     entry.environment.as_ref() != Some(selected)
                         && !tokio::runtime::Handle::current().block_on(
                             crate::environment_launch::matches_carried_image(self, &session_dir, selected),
                         )
                 });
-            if replace_carried {
+            if image_dropped {
                 crate::container_setup::drop_carried_image(&session_dir)
                     .map_err(anyhow::Error::msg)
                     .context("failed to drop the source's staged image")?;
             }
         }
+
+        // The source's directory goes with its image and, by the mount rule,
+        // with its mounts; the request's own always wins.
+        let workdir = match &source_entry {
+            Some(source) if !image_dropped => {
+                workdir.or_else(|| capsem_api::carried_workdir(source.workdir.as_deref(), &source.mounts, &mounts))
+            }
+            _ => workdir,
+        };
 
         let crate::environment_launch::EnvironmentLaunch {
             policy: active_policy,
@@ -348,6 +365,12 @@ impl ServiceState {
             }
         };
 
+        // From here only the exit of the child releases the mounted folders.
+        let retirement = match prepared {
+            Some(prepared) => retirement.with_mounts(prepared),
+            None => retirement,
+        };
+
         let pid = child.id().unwrap_or(0);
         info!(id, pid, version, asset_version = %resolved.asset_version, "capsem-process spawned");
 
@@ -430,6 +453,8 @@ impl ServiceState {
                 checkpoint_path: None,
                 env: env.clone(),
                 labels: labels.clone(),
+                mounts: mounts.clone(),
+                workdir: workdir.clone(),
             });
             if let Err(error) = registration {
                 let _reaper = instance_reaper::kill_and_reap(child, retirement);
@@ -467,6 +492,8 @@ impl ServiceState {
                 env,
                 labels,
                 forked_from: from_name,
+                mounts,
+                workdir,
             },
         );
         drop(instances);

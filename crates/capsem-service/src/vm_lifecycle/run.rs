@@ -93,6 +93,9 @@ async fn run_owned(
                     labels: None,
                     from: None,
                     description: None,
+                    mounts: Vec::new(),
+                    workdir: None,
+                    prepared: None,
                 },
                 generation,
             )

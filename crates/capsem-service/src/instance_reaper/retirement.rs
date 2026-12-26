@@ -47,6 +47,7 @@ pub(crate) struct Registration {
     signals: mpsc::Receiver<SignalRequest>,
     completed: bool,
     brokers: Vec<tokio::task::JoinHandle<crate::upstream_broker::BrokerCompletion>>,
+    mounts: Option<crate::host_mounts::PreparedMounts>,
 }
 
 impl Retirements {
@@ -93,6 +94,7 @@ impl Retirements {
             signals: signal_receiver,
             completed: false,
             brokers: Vec::new(),
+            mounts: None,
         })
     }
 
@@ -173,6 +175,14 @@ impl Registration {
         self.generation
     }
 
+    /// Call right after the spawn: from here only the exit of the child
+    /// releases the reserved folders.
+    pub(crate) fn with_mounts(mut self, mut mounts: crate::host_mounts::PreparedMounts) -> Self {
+        mounts.hand_over();
+        self.mounts = Some(mounts);
+        self
+    }
+
     pub(crate) async fn wait_child(
         &mut self,
         child: &mut tokio::process::Child,
@@ -191,6 +201,9 @@ impl Registration {
             .id()
             .ok_or_else(|| std::io::Error::other("original child identity unavailable"))?;
         let pid = ProcessId::try_from(pid)?;
+        if let Some(mounts) = &self.mounts {
+            mounts.registered();
+        }
         let mut observed = tokio::task::spawn_blocking(move || process::wait_for_child_exit(pid));
         let observation = loop {
             tokio::select! {
@@ -209,6 +222,12 @@ impl Registration {
         observation?;
         let revoked = before_reap();
         let status = child.wait().await;
+        // The process is gone, whatever the cleanup below finds.
+        if status.is_ok() {
+            if let Some(mounts) = self.mounts.take() {
+                mounts.release();
+            }
+        }
         self.exited.send_replace(if status.is_ok() {
             Outcome::Complete
         } else {

@@ -30,6 +30,8 @@ pub enum EnvironmentMutationError {
     Conflict,
     /// The fork carries a secret its parent does not: named, never adopted.
     UnreviewedBinding(String),
+    /// A repository destination meets a folder mounted in the sandbox.
+    MountTarget(String),
     Archived,
     Resolution(EnvironmentResolutionError),
     LedgerFailure,
@@ -50,6 +52,7 @@ impl std::fmt::Display for EnvironmentMutationError {
                      add it to the parent or remove it from the fork, then promote again"
                 )
             }
+            Self::MountTarget(refusal) => return f.write_str(refusal),
             Self::Archived => "environment is archived",
             Self::Resolution(error @ EnvironmentResolutionError::CatalogChanged) => {
                 return std::fmt::Display::fmt(error, f)

@@ -952,7 +952,7 @@ fn provision_accepts_name_just_under_uds_limit() {
     // One byte shorter than the limit -- should pass path validation
     let name_len = sun_path_max - prefix - suffix_len - 1;
     let ok_name = "x".repeat(name_len);
-    let result = state.provision_sandbox(test_provision_options(&ok_name, &ok_name));
+    let result = provision_new(&state, test_provision_options(&ok_name, &ok_name));
     // Will fail later (missing rootfs), but NOT for path length
     if let Err(e) = &result {
         let msg = e.to_string();
@@ -966,7 +966,7 @@ fn provision_accepts_name_just_under_uds_limit() {
 #[test]
 fn provision_short_name_passes_path_check() {
     let state = make_test_state();
-    let result = state.provision_sandbox(test_provision_options("my-vm", "my-vm"));
+    let result = provision_new(&state, test_provision_options("my-vm", "my-vm"));
     // Fails for missing assets, not path length
     if let Err(e) = &result {
         let msg = e.to_string();
@@ -980,7 +980,7 @@ fn provision_short_name_passes_path_check() {
 #[test]
 fn provision_without_a_manifest_fails_before_session_state() {
     let (state, _dir) = make_test_state_with_tempdir();
-    let result = state.provision_sandbox(test_provision_options("my-vm", "my-vm"));
+    let result = provision_new(&state, test_provision_options("my-vm", "my-vm"));
     let err = result.unwrap_err().to_string();
     assert!(
         err.contains("no asset manifest is installed"),
@@ -1009,10 +1009,10 @@ fn provision_persistent_rejects_duplicate_name() {
             },
         );
     }
-    let result = state.provision_sandbox(ProvisionOptions {
-        persistent: true,
-        ..test_provision_options("taken", "taken")
-    });
+    // Only a persistent VM claims the name.
+    let mut taken = test_provision_options("taken", "taken");
+    taken.persistent = true;
+    let result = provision_new(&state, taken);
     assert!(result.is_err());
     let err = result.unwrap_err().to_string();
     assert!(err.contains("already exists"), "expected duplicate error, got: {err}");

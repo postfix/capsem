@@ -21,6 +21,8 @@ fn make_entry(name: &str, session_dir: PathBuf) -> PersistentVmEntry {
         checkpoint_path: None,
         env: None,
         labels: None,
+        mounts: Vec::new(),
+        workdir: None,
     }
 }
 
@@ -444,4 +446,28 @@ fn write_registry_file_is_owner_only_and_ignores_predictable_tmp_symlink() {
         .unwrap()
         .file_type()
         .is_symlink());
+}
+
+#[test]
+fn an_entry_written_before_mounts_loads_without_them_and_is_saved_unchanged() {
+    let directory = TempDir::new().unwrap();
+    let plain = make_entry("old", directory.path().join("old"));
+    let saved = serde_json::to_value(&plain).unwrap();
+    assert!(
+        saved.get("mounts").is_none() && saved.get("workdir").is_none(),
+        "{saved}"
+    );
+    let loaded: PersistentVmEntry = serde_json::from_value(saved.clone()).unwrap();
+    assert!(loaded.mounts.is_empty() && loaded.workdir.is_none());
+    assert_eq!(serde_json::to_value(&loaded).unwrap(), saved);
+
+    let mut mounted = plain;
+    mounted.mounts = vec![capsem_api::HostMount {
+        source: "/home/me/project".into(),
+        target: "/workspace/project".into(),
+        read_only: true,
+    }];
+    mounted.workdir = Some("/workspace/project".into());
+    let loaded: PersistentVmEntry = serde_json::from_str(&serde_json::to_string(&mounted).unwrap()).unwrap();
+    assert_eq!((loaded.mounts, loaded.workdir), (mounted.mounts, mounted.workdir));
 }

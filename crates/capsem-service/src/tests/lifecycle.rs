@@ -72,7 +72,7 @@ fn resume_refuses_a_profile_era_vm() {
     let vm_id = entry.id.clone();
     register_entry(&state, entry);
 
-    let err = state.resume_sandbox(&vm_id, None, None, None).unwrap_err().to_string();
+    let err = resume_stopped(&state, &vm_id).unwrap_err().to_string();
     assert!(
         err.contains("created from the 'code' profile, and profiles no longer exist"),
         "resume must refuse a profile-era VM, got: {err}"
@@ -141,10 +141,10 @@ fn persistent_resume_allows_deprecated_pins_but_blocks_explicit_revocation() {
 #[test]
 fn provision_rejects_nonexistent_source_sandbox() {
     let (state, _dir) = make_test_state_with_tempdir();
-    let result = state.provision_sandbox(ProvisionOptions {
-        from: Some(crate::CloneFrom::keeping_image("ghost-sandbox")),
-        ..test_provision_options("vm1", "vm1")
-    });
+    // The source is looked up before anything is created.
+    let mut clone = test_provision_options("vm1", "vm1");
+    clone.from = Some(crate::CloneFrom::keeping_image("ghost-sandbox"));
+    let result = provision_new(&state, clone);
     assert!(result.is_err());
     let err = result.unwrap_err().to_string();
     assert!(err.contains("not found"), "expected sandbox not found, got: {err}");
@@ -155,10 +155,10 @@ fn provision_refuses_to_clone_a_profile_era_vm() {
     let (state, _dir) = make_test_state_with_tempdir();
     install_test_runtime_assets(&state);
     register_entry(&state, profile_era_entry(&state, "profile-era-source"));
-    let result = state.provision_sandbox(ProvisionOptions {
-        from: Some(crate::CloneFrom::keeping_image("profile-era-source")),
-        ..test_provision_options("vm1", "vm1")
-    });
+    // The clone is the only launch that reads this entry.
+    let mut clone = test_provision_options("vm1", "vm1");
+    clone.from = Some(crate::CloneFrom::keeping_image("profile-era-source"));
+    let result = provision_new(&state, clone);
     let err = result.unwrap_err().to_string();
     assert!(
         err.contains("profiles no longer exist"),
@@ -880,7 +880,7 @@ fn resume_sandbox_requires_uuid_route_id_not_display_name() {
         .vms
         .insert("co-work1".to_string(), entry);
 
-    let err = state.resume_sandbox("co-work1", None, None, None).unwrap_err();
+    let err = resume_stopped(&state, "co-work1").unwrap_err();
     assert!(
         err.to_string().contains("no persistent VM with id"),
         "display names must be translated before service routes call resume: {err}"

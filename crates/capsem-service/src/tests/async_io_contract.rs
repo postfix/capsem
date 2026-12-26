@@ -33,7 +33,7 @@ const BLOCKING_HELPERS: &[&str] = &[
     "lifecycle_selection(",
     "verify_lifecycle_selection(",
     "begin_blocking(",
-    "provision_sandbox(",
+    "provision_sandbox_generation(",
     "existing_session_names(",
     "find_failed_session_dir(",
     "read_process_log_tail(",

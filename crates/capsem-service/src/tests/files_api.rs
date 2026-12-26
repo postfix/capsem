@@ -107,6 +107,8 @@ pub(super) fn setup_vm_with_workspace_and_uds(
             env: None,
             labels: None,
             forked_from: None,
+            mounts: Vec::new(),
+            workdir: None,
         },
     );
 }
@@ -892,7 +894,7 @@ async fn handle_provision_attaches_labels_and_list_fingerprint_tracks_label_chan
     }
     let resumed_id = created.id.clone();
     let resumed = state
-        .off_worker(move |state| state.resume_sandbox(&resumed_id, None, None, None))
+        .off_worker(move |state| state.resume_sandbox(&resumed_id, None, None, None, None))
         .await
         .unwrap()
         .unwrap();

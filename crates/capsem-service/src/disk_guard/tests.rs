@@ -178,8 +178,8 @@ async fn launches_are_refused_below_the_reserve() {
     let (created, resumed) = state
         .off_worker(|state| {
             (
-                state.provision_sandbox(test_provision_options("new", "new")),
-                state.resume_sandbox("asleep", None, None, None),
+                state.provision_sandbox_generation(test_provision_options("new", "new"), capsem_crypto::uuid_v4()),
+                state.resume_sandbox("asleep", None, None, None, None),
             )
         })
         .await

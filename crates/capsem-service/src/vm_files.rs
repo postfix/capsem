@@ -4,6 +4,8 @@ pub(super) use readiness::{vm_ready_poll_opts, wait_for_vm_ready};
 mod provision;
 use super::*;
 pub(super) use crate::sandbox_info::handle_list;
+#[cfg(test)]
+pub(crate) use provision::provision_checked;
 pub(crate) use provision::{complete_create, handle_provision, provision_failure};
 
 mod diagnostics;
@@ -15,7 +17,11 @@ mod file_boundary;
 pub(super) use file_boundary::{log_file_boundary, log_file_boundary_on_owner};
 mod fork;
 mod list_fingerprint;
+mod listing;
 pub(super) use list_fingerprint::list_response_fingerprint;
+pub(super) use listing::handle_list_files;
+#[cfg(test)]
+pub(super) use listing::list_dir_recursive;
 pub(crate) mod ipc_command;
 pub(crate) use diagnostics::{handle_host_logs, handle_logs, handle_panics, handle_service_logs, handle_triage};
 #[cfg(test)]
@@ -345,94 +351,6 @@ pub(super) fn resolve_workspace_target(
 // Files API Handlers (host-side VirtioFS)
 // ---------------------------------------------------------------------------
 
-/// Recursively list a directory up to `max_depth`. Symlinks and special
-/// files are neither followed nor shown.
-pub(super) fn list_dir_recursive(
-    dir: &ContainedDir,
-    rel_prefix: &str,
-    current_depth: u32,
-    max_depth: u32,
-) -> Vec<FileListEntry> {
-    let mut items = match dir.entries() {
-        Ok(items) => items,
-        Err(_) => return Vec::new(),
-    };
-    items.retain(|item| item.kind != EntryKind::Other);
-    items.sort_by(|a, b| {
-        let a_is_dir = a.kind == EntryKind::Directory;
-        let b_is_dir = b.kind == EntryKind::Directory;
-        b_is_dir.cmp(&a_is_dir).then_with(|| a.name.cmp(&b.name))
-    });
-
-    let mut entries = Vec::with_capacity(items.len());
-    for item in items {
-        let name = item.name.to_string_lossy().into_owned();
-        let rel_path = if rel_prefix.is_empty() {
-            name.clone()
-        } else {
-            format!("{rel_prefix}/{name}")
-        };
-
-        if item.kind == EntryKind::Directory {
-            let children = if current_depth < max_depth {
-                dir.descend(&item.name)
-                    .ok()
-                    .map(|child| list_dir_recursive(&child, &rel_path, current_depth + 1, max_depth))
-            } else {
-                None
-            };
-            entries.push(FileListEntry {
-                name,
-                path: rel_path,
-                entry_type: api::FileEntryType::Directory,
-                size: 0,
-                mtime: item.mtime_secs,
-                mime: None,
-                label: None,
-                is_text: None,
-                children,
-            });
-        } else {
-            let file_type = match dir.open_file(&item.name, ContainedOpenOptions::read_only()) {
-                Ok(mut file) => identify_file(StdPath::new(&name), &mut file),
-                Err(_) => FileType::UNKNOWN,
-            };
-            entries.push(FileListEntry {
-                name,
-                path: rel_path,
-                entry_type: api::FileEntryType::File,
-                size: item.size,
-                mtime: item.mtime_secs,
-                mime: Some(file_type.mime.to_string()),
-                label: Some(file_type.label.to_string()),
-                is_text: Some(file_type.is_text),
-                children: None,
-            });
-        }
-    }
-    entries
-}
-
-pub(super) async fn handle_list_files(
-    State(state): State<Arc<ServiceState>>,
-    Path(id): Path<String>,
-    Query(params): Query<FileListQuery>,
-) -> Result<Json<FileListResponse>, AppError> {
-    let depth = params.depth.min(6);
-    let container = crate::container_setup::runs_container(&state, &id).await;
-    let rel_path = resolve_dir_path(params.path.as_deref().unwrap_or(""), params.exact, container)?;
-    let target = workspace_root(&state, &id)?
-        .walk(StdPath::new(&rel_path))
-        .map_err(workspace_io_error)?;
-
-    // Directory reads are blocking I/O -- run in spawn_blocking
-    let entries = tokio::task::spawn_blocking(move || list_dir_recursive(&target, &rel_path, 1, depth))
-        .await
-        .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("list: {e}")))?;
-
-    Ok(Json(FileListResponse { entries }))
-}
-
 const MAX_FILE_SIZE: u64 = capsem_api::MAX_REQUEST_BODY_BYTES as u64;
 pub(super) const FILE_SECURITY_CONTENT_PREVIEW_MAX: usize = 64 * 1024;
 
@@ -689,6 +607,10 @@ pub(super) async fn provision_attempt(
     labels: Option<std::collections::HashMap<String, String>>,
     from: Option<crate::CloneFrom>,
     environment: Option<capsem_logger::events::EnvironmentRevisionParent>,
+    mounts: Vec<capsem_api::HostMount>,
+    workdir: Option<String>,
+    prepared: crate::host_mounts::PreparedMounts,
+    generation: uuid::Uuid,
 ) -> ProvisionAttemptOutcome {
     // Creating/starting a VM is an Apple VZ lifecycle operation too. Cold
     // starts take the shared rail so independent boots can overlap, but they
@@ -709,20 +631,26 @@ pub(super) async fn provision_attempt(
     let name_owned = name.to_string();
     let version = state.current_version.clone();
     let provision_result = match tokio::task::spawn_blocking(move || {
-        state_clone.provision_sandbox(ProvisionOptions {
-            environment,
-            id: &id_owned,
-            name: &name_owned,
-            ram_mb,
-            cpus,
-            scratch_disk_size_gb,
-            version_override: Some(version),
-            persistent,
-            env,
-            labels,
-            from,
-            description: None,
-        })
+        state_clone.provision_sandbox_generation(
+            ProvisionOptions {
+                environment,
+                id: &id_owned,
+                name: &name_owned,
+                ram_mb,
+                cpus,
+                scratch_disk_size_gb,
+                version_override: Some(version),
+                persistent,
+                env,
+                labels,
+                from,
+                description: None,
+                mounts,
+                workdir,
+                prepared: Some(prepared),
+            },
+            generation,
+        )
     })
     .await
     {

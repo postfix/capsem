@@ -45,6 +45,7 @@ impl ServiceState {
         ram_mb_override: Option<u64>,
         cpus_override: Option<u32>,
         expected: Option<&capsem_api::VmLifecycleSelection>,
+        mounts: Option<crate::host_mounts::PreparedMounts>,
     ) -> Result<String> {
         let _launch = self.lifecycle.admit()?;
         // Preserve the explicit warm refusal before taking a blocking lock;
@@ -89,6 +90,17 @@ impl ServiceState {
                 return Ok(vm_id);
             }
         }
+
+        // The record may have changed since `prepare`, and a VM that exits
+        // just after it was seen running must not start without its folders.
+        if mounts.as_ref().map_or(&[][..], |mounts| mounts.mounts()) != entry.mounts.as_slice() {
+            return Err(crate::lifecycle_readiness::SelectionRefusal(AppError::new(
+                StatusCode::CONFLICT,
+                "the mounted folders of this VM were not prepared for this start; try again".into(),
+            ))
+            .into());
+        }
+        crate::host_mounts::refuse_environment_repositories(self, &entry.mounts, entry.environment.as_ref())?;
 
         self.ensure_disk_for_launch()?;
 
@@ -262,6 +274,12 @@ impl ServiceState {
             }
         };
 
+        // From here only the exit of the child releases the mounted folders.
+        let retirement = match mounts {
+            Some(mounts) => retirement.with_mounts(mounts),
+            None => retirement,
+        };
+
         let pid = child.id().unwrap_or(0);
         info!(name, pid, "capsem-process resumed");
 
@@ -339,6 +357,8 @@ impl ServiceState {
                 env: None,
                 labels: entry.labels,
                 forked_from: entry.forked_from,
+                mounts: entry.mounts,
+                workdir: entry.workdir,
             },
         );
         drop(instances);

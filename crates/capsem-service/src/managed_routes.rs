@@ -141,6 +141,16 @@ impl Runtime {
 pub(crate) struct ManagedError(StatusCode, api::ManagedSessionFailure);
 
 impl ManagedError {
+    fn mount_refused(error: AppError) -> Self {
+        Self(
+            error.status,
+            api::ManagedSessionFailure {
+                code: api::ManagedSessionErrorCode::MountRefused,
+                error: error.body.error,
+            },
+        )
+    }
+
     pub(crate) fn invalid() -> Self {
         Self(
             StatusCode::BAD_REQUEST,
@@ -240,6 +250,20 @@ pub(crate) async fn create(
     state: Arc<ServiceState>,
     mut payload: ProvisionRequest,
 ) -> Result<Json<ProvisionResponse>, ManagedError> {
+    // Before the session exists, so a refused mount can say why.
+    let checked = crate::host_mounts::check_request(&state, &payload)
+        .await
+        .map_err(ManagedError::mount_refused)?;
+    payload.mounts = checked.mounts;
+    create_checked(state, payload, checked.warnings).await
+}
+
+/// The managed create of a request whose mounts are already checked.
+pub(crate) async fn create_checked(
+    state: Arc<ServiceState>,
+    mut payload: ProvisionRequest,
+    warnings: Vec<String>,
+) -> Result<Json<ProvisionResponse>, ManagedError> {
     if payload.name.is_some() || payload.persistent {
         return Err(ManagedError::invalid());
     }
@@ -262,9 +286,9 @@ pub(crate) async fn create(
     if snapshot.state() != OwnershipState::Active {
         return Err(Failure::CreationFailed.into());
     }
-    Ok(Json(
-        session(&state, &snapshot, state.managed.policy()?)?.ok_or(Failure::RecoveryPending)?,
-    ))
+    let mut response = session(&state, &snapshot, state.managed.policy()?)?.ok_or(Failure::RecoveryPending)?;
+    response.warnings = warnings;
+    Ok(Json(response))
 }
 
 pub(crate) async fn claim(
