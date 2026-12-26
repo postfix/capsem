@@ -178,6 +178,12 @@ fn resolve_settings_document(path: &Path, mut file: SettingsFile) -> Result<Sett
     Ok(file)
 }
 
+/// Whether `content`, written to `path`, would load: the check an install
+/// makes before it replaces the file there.
+pub(super) fn check_document_at(path: &Path, content: &str) -> Result<(), String> {
+    resolve_settings_document(path, parse_settings_document(path, content)?).map(drop)
+}
+
 /// Load the user's settings.toml with referenced rules and ownership checks.
 pub fn load_local_settings_file(path: &Path) -> Result<SettingsFile, String> {
     resolve_local_settings_file(path).map_err(|error| error.to_string())

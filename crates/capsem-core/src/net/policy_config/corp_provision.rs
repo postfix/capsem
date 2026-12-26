@@ -153,8 +153,17 @@ pub fn parse_refresh_interval(content: &str) -> u32 {
     DEFAULT_REFRESH_INTERVAL_HOURS
 }
 
+/// Refuse a config that would not load once installed in `capsem_dir`, such
+/// as one whose rule files are not in place there.
+pub fn check_corp_install(capsem_dir: &Path, content: &str) -> Result<()> {
+    super::loader::check_document_at(&capsem_dir.join("corp.toml"), content)
+        .map_err(|error| anyhow::anyhow!("corp config not installed: {error}"))
+}
+
 /// Install corp config: write to ~/.capsem/corp.toml + corp-source.json.
+/// One that would not load writes nothing, so the previous config stays.
 pub fn install_corp_config(capsem_dir: &Path, content: &str, source: &CorpSource) -> Result<()> {
+    check_corp_install(capsem_dir, content)?;
     std::fs::create_dir_all(capsem_dir).context("cannot create ~/.capsem")?;
 
     let corp_path = capsem_dir.join("corp.toml");

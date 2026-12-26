@@ -753,6 +753,31 @@ sigma = "corp/detection.yaml"
     assert_eq!(status, StatusCode::OK, "{valid}");
     assert_eq!(valid["success"], true);
 
+    // The rule files it names are not here yet, so it is not installed.
+    let (status, refused) = route_request(
+        app.clone(),
+        axum::http::Method::PUT,
+        "/corp/edit",
+        Some(json!({ "toml": corp_toml })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("corp/enforcement.toml"),
+        "{refused}"
+    );
+    assert_eq!(std::fs::read(&corp_path).ok(), original_corp);
+
+    std::fs::create_dir(dir.path().join("corp")).unwrap();
+    for name in ["enforcement.toml", "detection.yaml"] {
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../config/corp")
+                .join(name),
+            dir.path().join("corp").join(name),
+        )
+        .unwrap();
+    }
     let (status, installed) = route_request(
         app.clone(),
         axum::http::Method::PUT,
@@ -772,26 +797,38 @@ sigma = "corp/detection.yaml"
     assert_eq!(info["source"]["refresh_interval_hours"], 24);
     assert!(info["source"]["content_hash"].is_string());
 
-    // The rule files it names are not here yet, so the policy does not load.
-    let (status, refused) = route_request(app.clone(), axum::http::Method::POST, "/corp/reload", None).await;
+    let (status, reload) = route_request(app.clone(), axum::http::Method::POST, "/corp/reload", None).await;
+    assert_eq!(status, StatusCode::OK, "{reload}");
+    assert_eq!(reload["success"], true);
+    assert_eq!(reload["reloaded"], 0);
+
+    // A rule file lost after the install still stops the policy from loading.
+    std::fs::remove_file(dir.path().join("corp/enforcement.toml")).unwrap();
+    let (status, refused) = route_request(app, axum::http::Method::POST, "/corp/reload", None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
     assert!(
         refused["error"].as_str().unwrap().contains("corp/enforcement.toml"),
         "{refused}"
     );
+}
 
-    std::fs::create_dir(dir.path().join("corp")).unwrap();
-    for name in ["enforcement.toml", "detection.yaml"] {
-        std::fs::copy(
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../config/corp")
-                .join(name),
-            dir.path().join("corp").join(name),
-        )
-        .unwrap();
-    }
-    let (status, reload) = route_request(app, axum::http::Method::POST, "/corp/reload", None).await;
-    assert_eq!(status, StatusCode::OK, "{reload}");
-    assert_eq!(reload["success"], true);
-    assert_eq!(reload["reloaded"], 0);
+#[tokio::test]
+async fn corp_edit_refuses_rule_files_that_do_not_load_and_keeps_the_config() {
+    let _env_lock = SETTINGS_ENV_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_env, _, corp_path) = install_empty_settings_env(&dir);
+    let before = std::fs::read(&corp_path).unwrap();
+    let (state, _state_dir) = make_test_state_with_tempdir_at(dir);
+    let request = serde_json::from_value(serde_json::json!({
+        "toml": "[corp_rule_files]\nenforcement = \"absent.toml\"\n"
+    }))
+    .unwrap();
+
+    let error = handle_corp_config(operator_actor(), State(state), Json(request))
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.status, StatusCode::BAD_REQUEST, "{}", error.body.error);
+    assert!(error.body.error.contains("absent.toml"), "{}", error.body.error);
+    assert_eq!(std::fs::read(&corp_path).unwrap(), before);
 }

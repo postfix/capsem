@@ -53,6 +53,7 @@ pub(super) async fn handle_corp_config(
             .map_err(|e| AppError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
     } else if let Some(toml_content) = &payload.toml {
         corp_provision::validate_corp_toml(toml_content)
+            .and_then(|_| corp_provision::check_corp_install(&capsem_dir, toml_content))
             .map_err(|e| AppError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
         corp_provision::install_inline_corp_config(&capsem_dir, toml_content)
             .map_err(|e| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;

@@ -292,3 +292,59 @@ async fn refresh_noops_when_not_yet_stale() {
     let body = std::fs::read_to_string(dir.path().join("corp.toml")).unwrap();
     assert_eq!(body, "[settings]\n");
 }
+
+const PREVIOUS: &str = "refresh_policy = \"7h\"\n";
+
+/// The bytes an install writes: the config and where it came from.
+fn installed(capsem_dir: &Path) -> (String, String) {
+    let read = |name: &str| std::fs::read_to_string(capsem_dir.join(name)).unwrap();
+    (read("corp.toml"), read("corp-source.json"))
+}
+
+#[test]
+fn a_config_whose_rule_files_do_not_load_is_refused_and_nothing_changes() {
+    let dir = tempfile::tempdir().unwrap();
+    install_inline_corp_config(dir.path(), PREVIOUS).unwrap();
+    let before = installed(dir.path());
+    std::fs::write(dir.path().join("broken"), "not = [rules").unwrap();
+
+    for table in ["rule_files", "corp_rule_files"] {
+        for kind in ["enforcement", "sigma"] {
+            for name in ["missing", "broken"] {
+                let config = format!("[{table}]\n{kind} = \"{name}\"\n");
+                let error = install_inline_corp_config(dir.path(), &config)
+                    .expect_err(&config)
+                    .to_string();
+                let path = dir.path().join(name);
+                assert!(error.contains(&path.display().to_string()), "{error}");
+                assert_eq!(installed(dir.path()), before, "{config}");
+                // Validation says whether the document is well formed, not
+                // whether this host has its rule files.
+                validate_corp_toml(&config).unwrap();
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_source_url_resolves_rule_files_where_the_config_is_installed() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let published = dir.path().join("published");
+    std::fs::create_dir(&published).unwrap();
+    std::fs::write(published.join("enforcement.toml"), "").unwrap();
+    let source = published.join("corp.toml");
+    std::fs::write(&source, "[corp_rule_files]\nenforcement = \"enforcement.toml\"\n").unwrap();
+    let url = Url::from_file_path(&source).unwrap().to_string();
+
+    let error = provision_from_source(&home, &url).await.unwrap_err().to_string();
+
+    let expected = home.join("enforcement.toml");
+    assert!(error.contains(&expected.display().to_string()), "{error}");
+    assert!(!home.exists(), "a refused install writes nothing");
+
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(&expected, "").unwrap();
+    provision_from_source(&home, &url).await.unwrap();
+    assert!(home.join("corp.toml").is_file());
+}

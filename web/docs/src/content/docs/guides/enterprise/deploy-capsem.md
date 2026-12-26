@@ -53,16 +53,18 @@ Install the appropriate signed native package using your existing management
 system. Follow the [installation requirements](/getting-started/installation/),
 including Linux KVM and Landlock ABI 6 or later.
 
-For URL-provisioned corporate configuration:
+For URL-provisioned corporate configuration, first put the referenced rule
+files on the host. Relative references resolve from `~/.capsem/`, where the
+configuration is installed:
 
 ```sh
 capsem update --corp https://security.your-org.example/capsem/corp.toml
 capsem status
 ```
 
-Replace the example endpoint with yours. Provision referenced rule files at
-the paths the corporate file resolves; pointing at a remote TOML file does not
-by itself place arbitrary local rule files on the host. Remote corporate
+Replace the example endpoint with yours. Pointing at a remote TOML file does
+not place rule files on the host. An install or scheduled refresh whose
+configuration would not load is refused, and the previous one stays. Remote corporate
 configuration authorities must use HTTPS across every redirect. For a file
 already installed on the Capsem host, use an absolute `file://` URL instead.
 
