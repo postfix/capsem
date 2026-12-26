@@ -142,6 +142,7 @@ impl Suspend {
         let files = Arc::clone(&self.files);
         tokio::task::spawn_blocking(move || files.begin()).await??;
         let bound = std::time::Duration::from_secs(10);
+        let generation = self.jobs.control_generation();
         crate::job_store::snapshot_transition(&self.hub, &self.jobs, bound, true).await?;
         on_vm(Arc::clone(&self.vm), |vm| vm.pause()).await.context("pause VM")?;
         *parked = Some(
@@ -163,6 +164,7 @@ impl Suspend {
         on_vm(Arc::clone(&self.vm), move |vm| vm.save_state(&path))
             .await
             .context("save VM")?;
+        crate::job_store::ensure_stayed_frozen(&self.jobs, generation)?;
         tokio::task::spawn_blocking(move || captured.complete()).await??;
         // The saved guest retains its frozen filesystem flag. Its first
         // restored control connection thaws before admitting guest commands.

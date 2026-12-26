@@ -8,7 +8,7 @@ use tokio::sync::{oneshot, Notify};
 mod file_read;
 mod snapshot;
 pub(crate) use file_read::FileReadState;
-pub(crate) use snapshot::{snapshot_transition, with_quiescence};
+pub(crate) use snapshot::{ensure_stayed_frozen, snapshot_transition, with_quiescence};
 
 pub(crate) struct JobStore {
     pub(crate) publisher: Arc<capsem_core::container::publish::Publisher>,
@@ -30,6 +30,9 @@ pub(crate) struct JobStore {
     /// single waiter, so a fork and a suspend overlapping would each take
     /// the other's freeze acknowledgement.
     pub(crate) quiescence: tokio::sync::Mutex<()>,
+    /// Counts the guest's control reconnects. The guest thaws its filesystem
+    /// on each one, so a copy that spans a change was not frozen throughout.
+    pub(crate) control_generation: std::sync::atomic::AtomicU64,
     /// Pending-ack map for the control bridge's reliability layer:
     /// every ackable HostToGuest (Exec / FileWrite / FileRead /
     /// FileDelete) we write goes here keyed by `id`. The agent sends
@@ -114,6 +117,15 @@ impl ActiveExec {
 }
 
 impl JobStore {
+    pub(crate) fn note_control_connection(&self) {
+        self.control_generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    pub(crate) fn control_generation(&self) -> u64 {
+        self.control_generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub(crate) fn cancel_execs(&self) {
         for active in self.active_execs.lock().unwrap().values() {
             active.cancellation.cancel();
@@ -138,6 +150,7 @@ impl JobStore {
             file_memory: Arc::new(tokio::sync::Semaphore::new(capsem_proto::APPROVAL_HELD_BYTES_TOTAL)),
             snapshot_transition: Mutex::new(None),
             quiescence: tokio::sync::Mutex::new(()),
+            control_generation: std::sync::atomic::AtomicU64::new(0),
             pending_acks: Mutex::new(HashMap::new()),
             next_control_id: std::sync::atomic::AtomicU64::new(1_u64 << 63),
             shutdown_complete: Notify::new(),

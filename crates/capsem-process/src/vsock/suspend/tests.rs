@@ -143,3 +143,85 @@ fn a_reported_sync_is_recorded_for_one_boot_only() {
     Files::prepare(root.path()).unwrap();
     assert!(!marker.exists(), "an earlier boot's sync was carried into this one");
 }
+
+/// Pauses and saves. With `reconnects`, the guest's control connection is
+/// replaced on the way, which thaws its filesystem.
+struct SavingVm {
+    jobs: Arc<JobStore>,
+    reconnects: bool,
+}
+
+impl capsem_core::hypervisor::VmHandle for SavingVm {
+    fn stop(&self) -> Result<()> {
+        unreachable!()
+    }
+    fn state(&self) -> capsem_core::hypervisor::VmState {
+        unreachable!()
+    }
+    fn serial(&self) -> &dyn capsem_core::hypervisor::SerialConsole {
+        unreachable!()
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    fn pause(&self) -> Result<()> {
+        if self.reconnects {
+            self.jobs.note_control_connection();
+        }
+        Ok(())
+    }
+    fn save_state(&self, path: &std::path::Path) -> Result<()> {
+        std::fs::write(path, b"native VM state")?;
+        Ok(())
+    }
+}
+
+fn saving_vm(jobs: Arc<JobStore>, reconnects: bool) -> SharedVm {
+    let vm: Box<dyn capsem_core::hypervisor::VmHandle> = Box::new(SavingVm { jobs, reconnects });
+    Arc::new(tokio::sync::Mutex::new(vm))
+}
+
+#[tokio::test]
+async fn a_suspend_that_spans_a_guest_reconnect_publishes_no_checkpoint() {
+    for reconnects in [true, false] {
+        suspend_once(reconnects).await;
+    }
+}
+
+async fn suspend_once(reconnects: bool) {
+    let root = session();
+    let files = Arc::new(Files::prepare(root.path()).unwrap());
+    let jobs = Arc::new(JobStore::new());
+    let (hub, mut guest) = crate::guest_control::channel(4);
+    let answering = Arc::clone(&jobs);
+    tokio::spawn(async move {
+        while let Some(message) = guest.recv().await {
+            if let capsem_proto::HostToGuest::SnapshotTransition { id, frozen } = message {
+                answering.finish_snapshot_transition(id, frozen, None);
+            }
+        }
+    });
+    let terminal = SessionTerminal::new(8);
+    let (_rekey, rekey) = tokio::sync::mpsc::channel(1);
+    let (_input, input) = tokio::sync::mpsc::channel(1);
+    let bridge = crate::vsock::terminal::spawn(Arc::clone(&terminal), rekey, input, None, std::io::sink());
+    let shutdown = crate::Shutdown {
+        terminal_bridge: Some(bridge),
+        ..crate::Shutdown::default()
+    };
+    let suspend = Suspend {
+        vm: saving_vm(Arc::clone(&jobs), reconnects),
+        hub,
+        jobs,
+        ipc: tokio::sync::broadcast::channel(4).0,
+        id: "vm".into(),
+        shutdown: Arc::new(tokio::sync::Mutex::new(shutdown)),
+        terminal,
+        files: Arc::clone(&files),
+    };
+    let mut parked = None;
+    let result = suspend.save(&mut parked).await;
+    drop(suspend);
+    assert_eq!(result.is_err(), reconnects, "{result:?}");
+    assert_eq!(files.marker_path().exists(), !reconnects);
+}

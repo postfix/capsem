@@ -55,6 +55,16 @@ def test_stop_after_the_session_shell_exited_keeps_unsynced_files(service):
     time.sleep(3)
     reconnects = log.read_text(errors="replace").count("control port: connection accepted") - before
 
+    # Both freeze the guest's disk and refuse if it reconnected meanwhile.
+    forked = client.post(f"/vms/{vm}/fork", {"name": "stop-durability-copy"}, timeout=120)
+    assert "error" not in forked, forked
+    suspended = client.post(f"/vms/{vm}/suspend", {}, timeout=120)
+    assert suspended is None or "error" not in suspended, suspended
+    assert "coordinated suspend failed" not in log.read_text(errors="replace")
+    woken = client.post(f"/vms/{vm}/resume", {}, timeout=120)
+    assert "error" not in woken, woken
+    assert wait_exec_ready(client, vm, timeout=EXEC_READY_TIMEOUT)
+
     # Written last and never synced: only the guest's own shutdown can keep it.
     wrote = guest(client, vm, "echo unsynced > /var/lib/probe")
     assert "error" not in wrote and wrote["exit_code"] == 0, wrote

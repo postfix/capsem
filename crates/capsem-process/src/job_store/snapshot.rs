@@ -45,6 +45,18 @@ impl JobStore {
     }
 }
 
+const RESEND_EVERY: Duration = Duration::from_millis(500);
+
+/// Fails when the guest has reconnected since `generation` was read, which
+/// must be before the freeze was sent: the guest thaws on every reconnect.
+pub(crate) fn ensure_stayed_frozen(jobs: &JobStore, generation: u64) -> Result<()> {
+    anyhow::ensure!(
+        jobs.control_generation() == generation,
+        "the guest reconnected while its filesystem had to stay frozen; try again"
+    );
+    Ok(())
+}
+
 /// The caller holds quiescence through freeze, VM work and thaw. Each phase
 /// has a fresh identity; a late acknowledgement cannot satisfy its successor.
 pub(crate) async fn snapshot_transition(
@@ -61,14 +73,26 @@ pub(crate) async fn snapshot_transition(
         *pending = Some(Waiter { id, frozen, reply });
     }
     let _waiting = Waiting { jobs, id };
+    // The connection can drop between a write and the guest's read, or before
+    // its reply. The guest's transition is idempotent and replies each time,
+    // so the same request is sent again until one reply arrives.
+    let resend = async {
+        loop {
+            if let Err(error) = host.send(HostToGuest::SnapshotTransition { id, frozen }).await {
+                break error;
+            }
+            tokio::time::sleep(RESEND_EVERY).await;
+        }
+    };
     tokio::time::timeout(bound, async {
-        host.send(HostToGuest::SnapshotTransition { id, frozen })
-            .await
-            .context("send snapshot transition")?;
-        received
-            .await
-            .context("snapshot transition channel closed prematurely")?
-            .map_err(anyhow::Error::msg)
+        tokio::select! {
+            // A reply that is already in wins over a closed queue.
+            biased;
+            reply = received => reply
+                .context("snapshot transition channel closed prematurely")?
+                .map_err(anyhow::Error::msg),
+            error = resend => Err(error).context("send snapshot transition"),
+        }
     })
     .await
     .context("snapshot transition timed out")?
@@ -87,11 +111,15 @@ where
     Fut: std::future::Future<Output = Result<T>>,
 {
     let _sequence = jobs.quiescence.lock().await;
+    let generation = jobs.control_generation();
     let result = match snapshot_transition(host, jobs, bound, true).await {
         Ok(()) => operation().await,
         Err(error) => Err(error),
     };
     let thaw = snapshot_transition(host, jobs, bound, false).await;
+    // Read after the thaw reply: it arrives over the newest connection, so a
+    // replacement during the copy has been counted by now.
+    let result = result.and_then(|value| ensure_stayed_frozen(jobs, generation).map(|()| value));
     match (result, thaw) {
         (result, Ok(())) => result,
         (Ok(_), Err(thaw)) => Err(thaw.context("thaw guest filesystem after copy")),

@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Fixed: A stop asks the guest to write its files to disk again until the guest confirms, so a dropped connection no longer loses the request. When no confirmation arrives in time, a stop still succeeds, and its response now carries a warning that recently written files may be lost, which `capsem restart` prints.
 
+- Fixed: A fork or suspend now fails when the guest reconnects while its disk has to stay frozen, instead of succeeding with a copy that may be inconsistent, and a freeze or thaw request lost with a connection is sent again.
+
 - Fixed: After the shell of a VM's session terminal ended, as with `exit`, the guest reconnected to the host about every half second for as long as the VM ran. A stop could then lose files the guest had not yet written to disk.
 
 - Fixed: Stopping a VM soon after its image workload first started could leave the unpacked image empty, and the workload stayed failed after resume. The image is now written to disk before it counts as unpacked, and so are image volumes and one-time import records.

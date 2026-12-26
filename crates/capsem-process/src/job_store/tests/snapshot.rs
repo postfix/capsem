@@ -66,3 +66,54 @@ async fn snapshot_ack_deadline_includes_a_full_control_queue() {
         .is_err());
     assert!(jobs.snapshot_transition.lock().unwrap().is_none());
 }
+
+#[tokio::test]
+async fn a_lost_snapshot_request_is_sent_again() {
+    let jobs = Arc::new(JobStore::new());
+    let (host, mut guest) = crate::guest_control::channel(4);
+    let pending = {
+        let jobs = Arc::clone(&jobs);
+        tokio::spawn(async move { snapshot_transition(&host, &jobs, Duration::from_secs(5), true).await })
+    };
+    let HostToGuest::SnapshotTransition { id: lost, .. } = guest.recv().await.unwrap() else {
+        panic!("wrong request")
+    };
+    let resent = tokio::time::timeout(Duration::from_secs(2), guest.recv()).await;
+    let Ok(Some(HostToGuest::SnapshotTransition { id, frozen: true })) = resent else {
+        panic!("the request was not sent again")
+    };
+    assert_eq!(id, lost, "a resend answers the same waiter");
+    jobs.finish_snapshot_transition(id, true, None);
+    pending.await.unwrap().unwrap();
+}
+
+/// Answers every freeze and thaw, as a guest on a working connection does.
+fn answering_guest(jobs: Arc<JobStore>) -> crate::guest_control::Sender {
+    let (host, mut guest) = crate::guest_control::channel(4);
+    tokio::spawn(async move {
+        while let Some(message) = guest.recv().await {
+            if let HostToGuest::SnapshotTransition { id, frozen } = message {
+                jobs.finish_snapshot_transition(id, frozen, None);
+            }
+        }
+    });
+    host
+}
+
+#[tokio::test]
+async fn a_copy_that_spans_a_guest_reconnect_fails() {
+    let jobs = Arc::new(JobStore::new());
+    let host = answering_guest(Arc::clone(&jobs));
+    let reconnecting = Arc::clone(&jobs);
+    let result = with_quiescence(&host, &jobs, Duration::from_secs(1), || async move {
+        // The guest thawed to reconnect, then answered the thaw as usual.
+        reconnecting.note_control_connection();
+        Ok(())
+    })
+    .await;
+    let error = result.expect_err("a copy of an unfrozen disk succeeded");
+    assert!(format!("{error:#}").contains("reconnected"), "{error:#}");
+
+    let quiet = with_quiescence(&host, &jobs, Duration::from_secs(1), || async { Ok(7) }).await;
+    assert_eq!(quiet.unwrap(), 7, "an earlier reconnect must not fail a later copy");
+}

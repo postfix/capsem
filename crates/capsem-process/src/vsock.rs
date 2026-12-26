@@ -594,6 +594,8 @@ pub(crate) async fn setup_vsock(options: VsockOptions) -> Result<()> {
             match conn.port {
                 proto::VSOCK_PORT_CONTROL => {
                     info!("control port: connection accepted, performing handshake");
+                    // Before any reply can come over it; see `ensure_stayed_frozen`.
+                    job_store_vsock.note_control_connection();
                     let Ok(permit) = Arc::clone(&handshake_slot).try_acquire_owned() else {
                         warn!("control port: handshake already in progress; dropping reconnect");
                         continue;
