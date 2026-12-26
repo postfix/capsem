@@ -133,10 +133,12 @@ pub(super) fn load_local_settings_document(path: &Path) -> Result<Option<Setting
 /// Merge a document's referenced rule files and validate the result, as a
 /// load of `path` holding `file` would.
 fn resolve_settings_document(path: &Path, mut file: SettingsFile) -> Result<SettingsFile, String> {
-    if let Some(profile) = load_referenced_enforcement_rules(path, &file)? {
+    for rule_file in enforcement_rule_paths(path, &file) {
+        let profile = read_enforcement_rules(&rule_file)?;
         merge_referenced_security_rule_profile(&mut file, profile)?;
     }
-    if let Some(profile) = load_referenced_sigma_rules(path, &file)? {
+    for rule_file in sigma_rule_paths(path, &file) {
+        let profile = read_sigma_rules(&rule_file)?;
         merge_referenced_security_rule_profile(&mut file, profile)?;
     }
     file.validate_metadata_contract()
@@ -242,33 +244,44 @@ pub fn resolve_rule_file_path(settings_path: &Path, rule_file: &str) -> std::pat
     settings_path.parent().unwrap_or_else(|| Path::new(".")).join(path)
 }
 
-pub fn load_referenced_enforcement_rules(
-    settings_path: &Path,
-    settings: &SettingsFile,
-) -> Result<Option<super::SecurityRuleProfile>, String> {
-    let Some(rule_file) = settings.rule_files.enforcement.as_deref() else {
-        return Ok(None);
-    };
-    let path = resolve_rule_file_path(settings_path, rule_file);
-    let content = std::fs::read_to_string(&path)
+/// The enforcement files a document names, under `rule_files` and under the
+/// corporate `corp_rule_files`. A file named under both is listed once.
+fn enforcement_rule_paths(settings_path: &Path, settings: &SettingsFile) -> Vec<PathBuf> {
+    referenced_paths(
+        settings_path,
+        [&settings.rule_files.enforcement, &settings.corp_rule_files.enforcement],
+    )
+}
+
+/// The Sigma files a document names, as `enforcement_rule_paths`.
+fn sigma_rule_paths(settings_path: &Path, settings: &SettingsFile) -> Vec<PathBuf> {
+    referenced_paths(
+        settings_path,
+        [&settings.rule_files.sigma, &settings.corp_rule_files.sigma],
+    )
+}
+
+fn referenced_paths(settings_path: &Path, references: [&Option<String>; 2]) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = references
+        .into_iter()
+        .flatten()
+        .map(|rule_file| resolve_rule_file_path(settings_path, rule_file))
+        .collect();
+    paths.dedup();
+    paths
+}
+
+fn read_enforcement_rules(path: &Path) -> Result<super::SecurityRuleProfile, String> {
+    let content = std::fs::read_to_string(path)
         .map_err(|error| format!("failed to read enforcement rules {}: {error}", path.display()))?;
     super::SecurityRuleProfile::parse_toml(&content)
-        .map(Some)
         .map_err(|error| format!("failed to parse enforcement rules {}: {error}", path.display()))
 }
 
-pub fn load_referenced_sigma_rules(
-    settings_path: &Path,
-    settings: &SettingsFile,
-) -> Result<Option<super::SecurityRuleProfile>, String> {
-    let Some(rule_file) = settings.rule_files.sigma.as_deref() else {
-        return Ok(None);
-    };
-    let path = resolve_rule_file_path(settings_path, rule_file);
-    let content = std::fs::read_to_string(&path)
+fn read_sigma_rules(path: &Path) -> Result<super::SecurityRuleProfile, String> {
+    let content = std::fs::read_to_string(path)
         .map_err(|error| format!("failed to read Sigma detection rules {}: {error}", path.display()))?;
     super::SecurityRuleProfile::parse_sigma_yaml(&content)
-        .map(Some)
         .map_err(|error| format!("failed to parse Sigma detection rules {}: {error}", path.display()))
 }
 
@@ -415,7 +428,8 @@ fn mount_access_from_paths(settings: Option<&Path>, corp_paths: &[PathBuf]) -> R
 }
 
 /// Every file that defines Capsem's rules: the user's settings, each active
-/// corporate file, and the enforcement and Sigma rule files each of them names,
+/// corporate file, and the enforcement and Sigma rule files each of them names
+/// under `rule_files` or `corp_rule_files`,
 /// resolved against that file's folder. Links are not resolved, and a named
 /// rule file need not exist.
 pub fn policy_file_paths() -> Result<Vec<PathBuf>, String> {
@@ -431,13 +445,8 @@ fn policy_file_paths_from(settings: Option<&Path>, corp_paths: &[PathBuf]) -> Re
         let document =
             load_settings_document(path)?.ok_or_else(|| format!("policy file {} does not exist", path.display()))?;
         listed.push(path.to_path_buf());
-        let rules = [document.rule_files.enforcement, document.rule_files.sigma];
-        listed.extend(
-            rules
-                .into_iter()
-                .flatten()
-                .map(|rule| resolve_rule_file_path(path, &rule)),
-        );
+        listed.extend(enforcement_rule_paths(path, &document));
+        listed.extend(sigma_rule_paths(path, &document));
     }
     Ok(listed)
 }
@@ -477,12 +486,27 @@ pub fn load_corp_policy_files() -> Result<SettingsFile, String> {
 /// First path wins per key; enforcement uses `load_corp_policy_files`.
 pub fn load_corp_files() -> SettingsFile {
     merge_corp_files(corp_config_paths().into_iter().filter_map(|path| {
-        load_settings_file(&path)
+        load_corp_file_for_display(&path)
             .map_err(|error| {
                 tracing::warn!(%error, "corp settings at {}", path.display());
             })
             .ok()
     }))
+}
+
+/// One corporate file for the display view. When a rule file it names does not
+/// load, its own settings, image policy and reporting still apply.
+fn load_corp_file_for_display(path: &Path) -> Result<SettingsFile, String> {
+    let Some(mut document) = load_settings_document(path)? else {
+        return Ok(SettingsFile::default());
+    };
+    resolve_settings_document(path, document.clone()).or_else(|error| {
+        tracing::warn!(%error, "corp rule files at {}", path.display());
+        document.rule_files = Default::default();
+        document.corp_rule_files.enforcement = None;
+        document.corp_rule_files.sigma = None;
+        resolve_settings_document(path, document)
+    })
 }
 
 fn merge_corp_files(files: impl IntoIterator<Item = SettingsFile>) -> SettingsFile {

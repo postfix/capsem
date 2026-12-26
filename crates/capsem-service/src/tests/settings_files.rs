@@ -766,6 +766,20 @@ sigma = "corp/detection.yaml"
     assert_eq!(info["source"]["refresh_interval_hours"], 24);
     assert!(info["source"]["content_hash"].is_string());
 
+    // The rule files it names are not here yet, so the policy does not load.
+    let (status, refused) = route_request(app.clone(), axum::http::Method::POST, "/corp/reload", None).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
+
+    std::fs::create_dir(dir.path().join("corp")).unwrap();
+    for name in ["enforcement.toml", "detection.yaml"] {
+        std::fs::copy(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../config/corp")
+                .join(name),
+            dir.path().join("corp").join(name),
+        )
+        .unwrap();
+    }
     let (status, reload) = route_request(app, axum::http::Method::POST, "/corp/reload", None).await;
     assert_eq!(status, StatusCode::OK, "{reload}");
     assert_eq!(reload["success"], true);

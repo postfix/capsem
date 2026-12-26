@@ -24,6 +24,11 @@ you can identify where a setting belongs and which value takes precedence.
 standard corporate paths.
 
 Relative rule-file paths are resolved from their containing configuration file.
+A named rule file that is missing or invalid stops the policy from loading, so
+no session starts until it is fixed. A corporate configuration installed from a
+URL or as inline TOML is written to `~/.capsem/corp.toml` without its rule
+files: place them on each host and name them by absolute path or relative to
+`~/.capsem/`.
 `CAPSEM_HOME` and `CAPSEM_RUN_DIR` relocate installation/runtime paths for
 isolated installations; they do not select a remote SDK endpoint.
 

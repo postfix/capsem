@@ -6,8 +6,8 @@
 refresh_policy = "24h"
 
 [corp_rule_files]
-enforcement = "corp/enforcement.toml"
-sigma = "corp/detection.yaml"
+enforcement = "enforcement.toml"
+sigma = "detection.yaml"
 sigma_output_endpoint = "https://siem.example.invalid/capsem/sigma"
 open_telemetry = "https://otel.example.invalid"
 remote_enforcement = "https://security.example.invalid/capsem/enforcement"

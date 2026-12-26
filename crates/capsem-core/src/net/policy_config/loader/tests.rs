@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::HashMap;
 mod catalog_sources;
+mod corp_rule_files;
 mod mount_policy;
 
 #[test]
@@ -279,7 +280,7 @@ sigma_output_endpoint = "https://security.example.invalid/capsem/sigma"
 }
 
 #[test]
-fn load_referenced_enforcement_rules_resolves_relative_to_settings_file() {
+fn referenced_enforcement_rules_resolve_relative_to_settings_file() {
     let dir = tempfile::tempdir().unwrap();
     let settings_path = dir.path().join("settings.toml");
     let rules_dir = dir.path().join("profiles").join("base");
@@ -305,16 +306,11 @@ enforcement = "profiles/base/enforcement.toml"
     .unwrap();
 
     let file = load_settings_file(&settings_path).expect("settings load");
-    let profile = load_referenced_enforcement_rules(&settings_path, &file).expect("enforcement loads");
-    assert!(profile
-        .expect("profile exists")
-        .profiles
-        .rules
-        .contains_key("skill_loaded"));
+    assert!(file.profiles.rules.contains_key("skill_loaded"));
 }
 
 #[test]
-fn load_referenced_sigma_rules_resolves_relative_to_settings_file() {
+fn referenced_sigma_rules_resolve_relative_to_settings_file() {
     let dir = tempfile::tempdir().unwrap();
     let settings_path = dir.path().join("settings.toml");
     let rules_dir = dir.path().join("profiles").join("base");
@@ -350,9 +346,7 @@ sigma = "profiles/base/detection.yaml"
     .unwrap();
 
     let file = load_settings_file(&settings_path).expect("settings load");
-    let profile = load_referenced_sigma_rules(&settings_path, &file).expect("sigma loads");
-    let profile = profile.expect("profile exists");
-    let rule = profile
+    let rule = file
         .profiles
         .rules
         .get("openai_traffic_to_unexpected_endpoint")

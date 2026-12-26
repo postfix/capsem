@@ -24,14 +24,14 @@ fn refused_by_permissions() -> bool {
 
 /// The public readers look at the process environment, so these run one at a
 /// time with it redirected and restored.
-struct Environment {
+pub(super) struct Environment {
     previous_corp: Option<std::ffi::OsString>,
     _paths: capsem_foundation::paths::CapsemPathsGuard,
     _lock: tokio::sync::MutexGuard<'static, ()>,
 }
 
 impl Environment {
-    fn new(home: &Path, corp: &Path) -> Self {
+    pub(super) fn new(home: &Path, corp: &Path) -> Self {
         let lock = crate::credential_broker::TEST_ENV_LOCK.blocking_lock();
         let previous_corp = std::env::var_os("CAPSEM_CORP_CONFIG");
         let paths = capsem_foundation::paths::CapsemPathsGuard::redirect(home);
