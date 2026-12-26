@@ -117,9 +117,15 @@ async fn lifecycle_commands_use_canonical_routes_and_exact_mutations() {
         200,
         json!({"id": "vm-canonical", "name": "work", "status": "Running", "available_actions": []}),
     );
-    for action in ["pause", "stop", "save"] {
+    for action in ["pause", "save"] {
         service.route("POST", &format!("/vms/vm-canonical/{action}"), 200, json!({}));
     }
+    service.route(
+        "POST",
+        "/vms/vm-canonical/stop",
+        200,
+        json!({"success": true, "persistent": true}),
+    );
     service.route("DELETE", "/vms/vm-canonical/delete", 200, json!({}));
     service.route(
         "POST",

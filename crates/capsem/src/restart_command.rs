@@ -2,6 +2,14 @@
 use crate::client::{self, ApiResponse, GatewayClient, ProvisionResponse, SessionInfo};
 use crate::route_ids::resolve_session_route_id;
 use anyhow::{Context, Result};
+use capsem_api::StopResponse;
+
+fn write_stop_warnings(stopped: &StopResponse, out: &mut dyn std::io::Write) {
+    for warning in &stopped.warnings {
+        // A closed terminal must not turn a finished stop into a failure.
+        let _ = writeln!(out, "Warning: {warning}");
+    }
+}
 
 pub(crate) async fn run(client: &GatewayClient, name: &str) -> Result<()> {
     client::validate_id(name)?;
@@ -16,12 +24,13 @@ pub(crate) async fn run(client: &GatewayClient, name: &str) -> Result<()> {
     }
 
     // Stop, then resume
-    let stop_resp: ApiResponse<serde_json::Value> = client
+    let stop_resp: ApiResponse<StopResponse> = client
         .post(&format!("/vms/{}/stop", session_id), &serde_json::json!({}))
         .await?;
-    stop_resp
+    let stopped = stop_resp
         .into_result()
         .context("failed to stop session during restart")?;
+    write_stop_warnings(&stopped, &mut std::io::stderr());
     let resp: ApiResponse<ProvisionResponse> = client
         .post(&format!("/vms/{}/resume", session_id), &serde_json::json!({}))
         .await?;
@@ -29,3 +38,6 @@ pub(crate) async fn run(client: &GatewayClient, name: &str) -> Result<()> {
     println!("{}", resumed.id);
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

@@ -13,6 +13,9 @@ pub struct VmActionResponse {
 pub struct StopResponse {
     pub success: bool,
     pub persistent: bool,
+    /// What the stop could not guarantee, such as unsynced guest files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Validate a VM name or identifier (`1..=64` ASCII `[A-Za-z0-9_-]` characters,

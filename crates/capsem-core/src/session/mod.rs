@@ -36,6 +36,14 @@ pub use workspace::{open_workspace, WORKSPACE_DIR};
 /// Host-only mutable state retained by the VM owner after confinement.
 pub const OWNER_STATE_DIR: &str = "owner";
 
+/// Name, under [`OWNER_STATE_DIR`], of the VM owner's record that the guest
+/// reported its disks synced before the last stop.
+pub const SHUTDOWN_SYNCED_MARKER: &str = "shutdown-synced";
+
+pub fn shutdown_synced_marker(session_dir: &std::path::Path) -> std::path::PathBuf {
+    session_dir.join(OWNER_STATE_DIR).join(SHUTDOWN_SYNCED_MARKER)
+}
+
 pub fn prepare_owner_state_dir(session_dir: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
     use std::ffi::OsStr;
 

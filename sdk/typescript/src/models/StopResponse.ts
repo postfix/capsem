@@ -5,4 +5,5 @@
 export interface StopResponse {
   "persistent": boolean;
   "success": boolean;
+  "warnings"?: Array<string>;
 }

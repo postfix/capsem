@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-from pydantic import StrictBool
+from pydantic import StrictBool, StrictStr
 
 from .model_base import Model
 
 
 class StopResponse(Model):
+    nonnullable_optional = frozenset(['warnings'])
     persistent: StrictBool
     success: StrictBool
+    warnings: list[StrictStr] | None = None

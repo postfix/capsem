@@ -8202,9 +8202,12 @@ pub struct StopProxyResponse {
 pub struct StopResponse {
     pub success: bool,
     pub persistent: bool,
+    pub warnings: Vec<String>,
 }
 
 // Stop completes after the VM process exits. Persistent workspace state remains.
+
+// What the stop could not guarantee, such as unsynced guest files.
 ```
 
 ## capsem_api::StorageDiagnostics

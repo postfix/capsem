@@ -98,6 +98,10 @@ async fn stop_success_removes_ephemeral_state_and_preserves_persistent_state() {
         std::fs::write(session_dir.join("guest/marker"), b"session state").unwrap();
         let reaper = insert_owned_instance(&state, id, session_dir.clone());
         state.instances.lock().unwrap().get_mut(id).unwrap().persistent = persistent;
+        // What the VM owner leaves once its guest reports the disks synced.
+        let synced = capsem_core::session::shutdown_synced_marker(&session_dir);
+        std::fs::create_dir_all(synced.parent().unwrap()).unwrap();
+        std::fs::write(synced, b"ok\n").unwrap();
 
         let (status, body) = route_request(
             build_service_router(Arc::clone(&state)),
@@ -122,4 +126,17 @@ async fn stop_success_removes_ephemeral_state_and_preserves_persistent_state() {
             );
         }
     }
+}
+
+#[test]
+fn a_stop_without_a_recorded_guest_sync_warns_that_data_may_be_lost() {
+    let session = tempfile::tempdir().unwrap();
+    let marker = capsem_core::session::shutdown_synced_marker(session.path());
+    std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+    let warned = crate::vm_lifecycle::stop_warnings(session.path(), true);
+    assert_eq!(warned.len(), 1, "{warned:?}");
+    assert!(warned[0].contains("may be lost"), "{warned:?}");
+    assert!(crate::vm_lifecycle::stop_warnings(session.path(), false).is_empty());
+    std::fs::write(&marker, b"ok\n").unwrap();
+    assert!(crate::vm_lifecycle::stop_warnings(session.path(), true).is_empty());
 }

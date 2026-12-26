@@ -54,8 +54,8 @@ fn every_host_to_guest_side_effect_is_ack_eligible() {
 
 #[test]
 fn control_chatter_is_not_ack_eligible() {
-    // Replaying these would be noise at best; Shutdown replayed after a
-    // reconnect would be actively wrong.
+    // Replaying these would be noise. `Shutdown` is resent by the stop that
+    // awaits its report, never from the pending map.
     for msg in [
         HostToGuest::Ping { epoch_secs: 0 },
         HostToGuest::Shutdown,

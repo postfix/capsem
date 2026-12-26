@@ -18,11 +18,23 @@ pub(crate) struct Files {
 impl Files {
     pub(crate) fn prepare(session: &Path) -> Result<Self> {
         let terminal = TerminalCheckpointStore::prepare(session)?;
-        Ok(Self {
+        let files = Self {
             owner: ContainedDir::open_root(session)?.descend(OsStr::new(capsem_core::session::OWNER_STATE_DIR))?,
             overlay: capsem_core::session::open_system_overlay(session)?,
             terminal,
-        })
+        };
+        // An earlier boot's report says nothing about this one.
+        files.remove(Path::new(capsem_core::session::SHUTDOWN_SYNCED_MARKER))?;
+        Ok(files)
+    }
+
+    /// The guest reported that its disks are synced for the stop under way.
+    pub(crate) fn record_guest_synced(&self) -> Result<()> {
+        capsem_core::session::publish_contained_private(
+            &self.owner,
+            capsem_core::session::SHUTDOWN_SYNCED_MARKER,
+            b"ok\n",
+        )
     }
 
     pub(crate) fn path(&self) -> PathBuf {

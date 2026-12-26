@@ -4189,8 +4189,10 @@ class StopProxyResponse(Model):
 
 ```python
 class StopResponse(Model):
+    nonnullable_optional = frozenset(['warnings'])
     persistent: StrictBool
     success: StrictBool
+    warnings: list[StrictStr] | None = None
 ```
 
 ## models.StorageDiagnostics

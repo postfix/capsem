@@ -6,4 +6,5 @@ import type {StopResponse} from "../models/StopResponse.js";
 export const StopResponseSchema: z.ZodType<StopResponse> = z.object({
   "persistent": z.boolean(),
   "success": z.boolean(),
+  "warnings": z.array(z.string()).exactOptional(),
 });

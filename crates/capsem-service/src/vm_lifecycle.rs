@@ -600,6 +600,20 @@ pub(super) async fn suspend_registered_vm(
     Ok(Json(api::VmActionResponse { success: true }))
 }
 
+/// What to tell the caller of a stop that kept the VM's disks. An ephemeral
+/// VM's disks are deleted with it, so there is nothing to lose.
+pub(crate) fn stop_warnings(session_dir: &std::path::Path, persistent: bool) -> Vec<String> {
+    if !persistent || capsem_core::session::shutdown_synced_marker(session_dir).is_file() {
+        return Vec::new();
+    }
+    tracing::warn!(session_dir = %session_dir.display(), "stopped without a guest sync");
+    vec![
+        "the guest did not confirm that its disks were written before the VM stopped; \
+          files written shortly before the stop may be lost"
+            .to_string(),
+    ]
+}
+
 pub(super) async fn handle_stop(
     _actor: crate::caller_auth::AuthenticatedActor,
     State(state): State<Arc<ServiceState>>,
@@ -610,6 +624,10 @@ pub(super) async fn handle_stop(
     // path without a SO_REUSEADDR-style race. Graceful so persistent VMs
     // get bash history + filesystem sync before teardown.
     if let Some((session_dir, persistent, _pid)) = shutdown_vm_process(&state, &id, ShutdownMode::Retain, None).await? {
+        let stopped_dir = session_dir.clone();
+        let warnings = state
+            .off_worker(move |_| stop_warnings(&stopped_dir, persistent))
+            .await?;
         if !persistent {
             // Ephemeral stop owns deletion just like DELETE: wait for the
             // contained cleanup and surface errors before acknowledging it.
@@ -626,6 +644,7 @@ pub(super) async fn handle_stop(
         Ok(Json(api::StopResponse {
             success: true,
             persistent,
+            warnings,
         }))
     } else {
         Err(AppError::vm_not_found(&id))

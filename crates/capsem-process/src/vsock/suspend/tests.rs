@@ -129,3 +129,17 @@ fn rollback_resumes_only_paused_vm_and_refuses_failed_or_incomplete_recovery() {
         assert_eq!(vm.resumes.get(), resumes);
     }
 }
+
+/// The service reads this file to tell the caller of stop whether the guest
+/// synced. One left by an earlier boot would answer for a later one.
+#[test]
+fn a_reported_sync_is_recorded_for_one_boot_only() {
+    let root = session();
+    let marker = capsem_core::session::shutdown_synced_marker(root.path());
+    let files = Files::prepare(root.path()).unwrap();
+    assert!(!marker.exists());
+    files.record_guest_synced().unwrap();
+    assert!(marker.is_file());
+    Files::prepare(root.path()).unwrap();
+    assert!(!marker.exists(), "an earlier boot's sync was carried into this one");
+}

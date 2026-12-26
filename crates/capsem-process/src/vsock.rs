@@ -538,11 +538,12 @@ pub(crate) async fn setup_vsock(options: VsockOptions) -> Result<()> {
                         crate::FinalScan(std::time::Duration::from_millis(final_scan_ms.into()));
                     js_for_cmd.cancel_execs();
                     js_for_cmd.cancel_file_reads();
-                    capsem_core::try_send!("hub_shutdown", hub_tx.send(HostToGuest::Shutdown).await);
                     shutdown::spawn_stop_after_guest(
                         Arc::clone(&js_for_cmd),
+                        hub_tx.clone(),
                         Arc::clone(&vm_handle_for_cmd),
                         Arc::clone(&shutdown_for_cmd),
+                        Arc::clone(&checkpoint),
                     );
                 }
                 ServiceToProcess::Ping => {

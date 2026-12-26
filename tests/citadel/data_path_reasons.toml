@@ -66,7 +66,7 @@ json = { count = 1, reason = "http" }
 json = { count = 8, reason = "http" }
 
 [sources."crates/capsem/src/restart_command.rs"]
-json = { count = 5, reason = "http" }
+json = { count = 4, reason = "http" }
 
 [sources."crates/capsem/src/main.rs"]
 json = { count = 23, reason = "http" }

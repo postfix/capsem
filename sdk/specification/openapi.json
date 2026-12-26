@@ -15094,6 +15094,13 @@
           },
           "success": {
             "type": "boolean"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "What the stop could not guarantee, such as unsynced guest files."
           }
         }
       },
