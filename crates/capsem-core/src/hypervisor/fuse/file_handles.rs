@@ -152,6 +152,23 @@ impl FileHandleTable {
         }
     }
 
+    /// The open file behind `fh`, if it is a file of node `inode`.
+    pub fn file_of(&self, fh: u64, inode: u64) -> Option<&std::fs::File> {
+        match self.handles.get(&fh)? {
+            OpenHandle::File(handle) if handle.inode == inode => Some(&handle.file),
+            _ => None,
+        }
+    }
+
+    /// Any open file of node `inode`. A node stands for one host file, so
+    /// they all reach the same one.
+    pub fn file_for_inode(&self, inode: u64) -> Option<&std::fs::File> {
+        self.handles.values().find_map(|handle| match handle {
+            OpenHandle::File(handle) if handle.inode == inode => Some(&handle.file),
+            _ => None,
+        })
+    }
+
     pub fn get_dir(&self, fh: u64) -> Option<&DirListing> {
         match self.handles.get(&fh)? {
             OpenHandle::Dir(handle) => Some(&handle.entries),

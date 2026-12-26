@@ -7,11 +7,12 @@
 //! guest sends. One request of every mutating opcode, against a device built
 //! the way `KvmHypervisor::boot` builds it from a `read_only` share.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicU32;
 use std::sync::Arc;
 
 use super::tests::{build_request, lookup, make_header, open_file, response_error, temp_share};
-use super::VirtioFsDevice;
+use super::{FuseProcessor, VirtioFsDevice};
 use crate::hypervisor::fuse::{self, *};
 
 fn name(body: &mut Vec<u8>, names: &[&str]) {
@@ -21,16 +22,32 @@ fn name(body: &mut Vec<u8>, names: &[&str]) {
     }
 }
 
-#[test]
-fn a_read_only_share_refuses_every_mutating_request() {
-    let dir = temp_share("image-share-read-only");
+fn share_content(name: &str) -> PathBuf {
+    let dir = temp_share(name);
     std::fs::write(dir.join("blob"), b"verified").unwrap();
     std::fs::create_dir(dir.join("directory")).unwrap();
+    dir
+}
+
+#[test]
+fn a_read_only_share_refuses_every_mutating_request() {
+    let dir = share_content("image-share-read-only");
     let mut device = VirtioFsDevice::new("capsem-image", &dir, true, None, -1, Arc::new(AtomicU32::new(0))).unwrap();
-    let mut proc = device
+    let proc = device
         .processor
         .take()
         .expect("an unactivated device owns its processor");
+    refuses_every_mutating_request(proc, &dir);
+}
+
+/// A `:ro` mount: the host edits it, and the guest may still change nothing.
+#[test]
+fn a_read_only_mount_refuses_every_mutating_request() {
+    let dir = share_content("mount-read-only");
+    refuses_every_mutating_request(super::metadata_tests::mount_processor(&dir, true), &dir);
+}
+
+fn refuses_every_mutating_request(mut proc: FuseProcessor, dir: &Path) {
     assert!(proc.read_only, "the share's read_only reaches the server");
     let blob = lookup(&mut proc, 1, "blob").unwrap();
 
@@ -69,6 +86,13 @@ fn a_read_only_share_refuses_every_mutating_request() {
         unused5: 0,
     };
     requests.push(("setattr", FUSE_SETATTR, blob, fuse::as_bytes(&setattr).to_vec()));
+    // `ftruncate` on the handle the guest may hold for reading.
+    let ftruncate = FuseSetAttrIn {
+        valid: FATTR_SIZE | FATTR_FH,
+        fh,
+        ..setattr
+    };
+    requests.push(("ftruncate", FUSE_SETATTR, blob, fuse::as_bytes(&ftruncate).to_vec()));
     let write = FuseWriteIn {
         fh,
         offset: 0,
@@ -133,7 +157,7 @@ fn a_read_only_share_refuses_every_mutating_request() {
         assert_eq!(response_error(&response), -libc::EROFS, "{label} was not refused");
     }
 
-    let mut left: Vec<_> = std::fs::read_dir(&dir)
+    let mut left: Vec<_> = std::fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())
         .collect();

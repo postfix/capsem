@@ -226,6 +226,7 @@ fn reexport_surface_compiles() {
         read_only: false,
         metadata_authority: None,
         disk_reserve: None,
+        host_edits: false,
     };
 
     // VmState

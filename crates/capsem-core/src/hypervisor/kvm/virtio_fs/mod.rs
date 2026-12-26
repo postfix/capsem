@@ -72,6 +72,23 @@ impl FuseProcessor {
         self.space.has_room(bytes).then_some(()).ok_or(libc::ENOSPC)
     }
 
+    /// The refusal of a request that would use the path of a node the host has
+    /// replaced or deleted. Never refuses in a share the host does not edit.
+    fn refuse_stale(&mut self, header: &FuseInHeader, nodes: &[u64]) -> Option<Vec<u8>> {
+        let errno = nodes.iter().find_map(|&node| self.inodes.check_current(node).err())?;
+        Some(fuse::error_response(header.unique, -errno))
+    }
+
+    /// `mode` without the bits this share never gives a new entry. The file
+    /// type bits of a device node stay.
+    fn masked_mode(&self, mode: u32, is_folder: bool) -> u32 {
+        let mask = self
+            .metadata_authority
+            .as_ref()
+            .map_or(0o7777, |authority| authority.mode_mask(is_folder));
+        mode & (mask | !0o7777)
+    }
+
     fn set_guest_mode(&self, path: &Path, mode: u32) -> std::io::Result<()> {
         let authority = self
             .metadata_authority
@@ -127,7 +144,7 @@ impl FuseProcessor {
         match header.opcode {
             FUSE_INIT => self.do_init(&header, body),
             FUSE_LOOKUP => self.do_lookup(&header, body),
-            FUSE_GETATTR => self.do_getattr(&header),
+            FUSE_GETATTR => self.do_getattr(&header, body),
             FUSE_SETATTR => self.do_setattr(&header, body),
             FUSE_OPEN => self.do_open(&header, body),
             FUSE_WRITE => self.do_write(&header, body),
@@ -188,6 +205,7 @@ impl FuseProcessor {
         read_only: bool,
         metadata_authority: Option<Arc<dyn GuestMetadataAuthority>>,
         reserve: Option<DiskReserve>,
+        host_edits: bool,
         snapshot: &VirtioFsBackendSnapshot,
     ) -> Result<Self> {
         ensure!(
@@ -196,7 +214,11 @@ impl FuseProcessor {
         );
         let handles = &snapshot.file_handles.handles;
         let handle_inodes = handles.iter().map(|handle| handle.inode).collect();
-        let inodes = InodeTable::restore(root_path, &snapshot.inodes, &handle_inodes)?;
+        let mut inodes = InodeTable::restore(root_path, &snapshot.inodes, &handle_inodes)?;
+        if host_edits {
+            // Each node takes the file now at its path, as restore does.
+            inodes.track_host_files();
+        }
         let file_handles = FileHandleTable::restore(&snapshot.file_handles, &inodes, read_only)?;
         Ok(Self {
             root_path: root_path.to_path_buf(),
@@ -211,7 +233,7 @@ impl FuseProcessor {
     #[cfg(test)]
     fn restore_checkpoint(root_path: &Path, read_only: bool, encoded: &[u8]) -> Result<Self> {
         let snapshot = VirtioFsBackendSnapshot::decode(encoded)?;
-        Self::restore_snapshot(root_path, read_only, None, None, &snapshot)
+        Self::restore_snapshot(root_path, read_only, None, None, false, &snapshot)
     }
 }
 
@@ -509,6 +531,9 @@ impl VirtioFsDevice {
         )?;
         if let Some(processor) = &mut device.processor {
             processor.space = SpaceGate::new(processor.root_path.clone(), share.disk_reserve);
+            if share.host_edits {
+                processor.inodes.track_host_files();
+            }
         }
         Ok(device)
     }
@@ -742,6 +767,7 @@ impl VirtioDevice for VirtioFsDevice {
             current.read_only,
             current.metadata_authority.clone(),
             current.space.reserve(),
+            current.inodes.tracks_host_files(),
             &snapshot,
         )?;
         self.processor = Some(restored);
@@ -757,6 +783,9 @@ impl VirtioDevice for VirtioFsDevice {
 #[cfg(test)]
 #[path = "tests/budgets.rs"]
 mod budget_tests;
+#[cfg(test)]
+#[path = "tests/cache.rs"]
+mod cache_tests;
 #[cfg(test)]
 #[path = "tests/containment.rs"]
 mod containment_tests;

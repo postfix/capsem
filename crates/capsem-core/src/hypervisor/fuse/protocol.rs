@@ -42,7 +42,11 @@ pub const FUSE_LSEEK: u32 = 46;
 // INIT flags
 pub const FUSE_ASYNC_READ: u32 = 1 << 0;
 pub const FUSE_BIG_WRITES: u32 = 1 << 5;
+pub const FUSE_AUTO_INVAL_DATA: u32 = 1 << 12;
 pub const FUSE_MAX_PAGES: u32 = 1 << 22;
+
+// GETATTR flags
+pub const FUSE_GETATTR_FH: u32 = 1 << 0;
 
 // SETATTR valid bits
 pub const FATTR_MODE: u32 = 1 << 0;
@@ -51,6 +55,7 @@ pub const FATTR_GID: u32 = 1 << 2;
 pub const FATTR_SIZE: u32 = 1 << 3;
 pub const FATTR_ATIME: u32 = 1 << 4;
 pub const FATTR_MTIME: u32 = 1 << 5;
+pub const FATTR_FH: u32 = 1 << 6;
 pub const FATTR_ATIME_NOW: u32 = 1 << 7;
 pub const FATTR_MTIME_NOW: u32 = 1 << 8;
 
@@ -231,6 +236,14 @@ pub struct FuseMknodIn {
     pub rdev: u32,
     pub umask: u32,
     pub padding: u32,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct FuseGetattrIn {
+    pub getattr_flags: u32,
+    pub dummy: u32,
+    pub fh: u64,
 }
 
 #[repr(C)]

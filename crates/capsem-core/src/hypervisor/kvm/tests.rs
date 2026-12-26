@@ -535,6 +535,7 @@ fn every_mmio_slot_up_to_the_last_share_is_announced() {
         read_only: tag == "capsem-image",
         metadata_authority: None,
         disk_reserve: None,
+        host_edits: false,
     };
     let mut config = crate::VmConfig {
         cpu_count: 1,
@@ -582,6 +583,7 @@ fn writable_virtiofs_requires_brokered_metadata_authority() {
             read_only: false,
             metadata_authority: None,
             disk_reserve: None,
+            host_edits: false,
         }],
         kernel_cmdline: String::new(),
         expected_kernel_hash: None,

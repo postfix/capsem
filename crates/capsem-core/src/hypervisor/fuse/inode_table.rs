@@ -9,12 +9,15 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
+use std::io::ErrorKind;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{bail, ensure, Context, Result};
+
+use super::S_IFDIR;
 
 const MAX_CHECKPOINT_INODES: usize = 1_048_576;
 const MAX_CHECKPOINT_PATH_BYTES: usize = 4096;
@@ -36,6 +39,32 @@ const ENTRY_OVERHEAD_BYTES: usize = 192;
 pub struct InodeEntry {
     pub host_path: Arc<Path>,
     pub refcount: u64,
+    /// The host file the node was looked up as, in a share the host edits.
+    host_file: Option<HostFile>,
+}
+
+/// Which host file is at a path: a file renamed over it, or created after it
+/// was deleted, is another one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HostFile {
+    device: u64,
+    inode: u64,
+    kind: u32,
+}
+
+impl HostFile {
+    fn of(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            kind: metadata.mode() & HOST_FILE_TYPE_MASK,
+        }
+    }
+
+    /// The entry at `path` itself, never what a link there points at.
+    fn at(path: &Path) -> Option<Self> {
+        std::fs::symlink_metadata(path).ok().map(|metadata| Self::of(&metadata))
+    }
 }
 
 pub struct InodeTable {
@@ -47,6 +76,8 @@ pub struct InodeTable {
     max_bytes: usize,
     next_ino: u64,
     root_canonical: PathBuf,
+    /// Whether the host edits the share, so a path alone does not name a file.
+    host_files: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +106,7 @@ impl InodeTable {
             max_bytes: MAX_TABLE_BYTES,
             next_ino: 2,
             root_canonical: PathBuf::new(),
+            host_files: false,
         }
     }
 
@@ -86,8 +118,67 @@ impl InodeTable {
             root_canonical: root_canonical.clone(),
             ..Self::empty()
         };
-        table.insert(1, root_canonical.into(), u64::MAX / 2);
+        table.insert(1, root_canonical.into(), u64::MAX / 2, None);
         Ok(table)
+    }
+
+    /// From now on each node stands for the host file at its path, not for
+    /// the path. For a share the host edits while the guest uses it.
+    pub(crate) fn track_host_files(&mut self) {
+        self.host_files = true;
+        for entry in self.entries.values_mut() {
+            entry.host_file = HostFile::at(&entry.host_path);
+        }
+    }
+
+    pub(crate) fn tracks_host_files(&self) -> bool {
+        self.host_files
+    }
+
+    /// Refuse a node, before its path is used, when the path no longer leads
+    /// to its host file: `ESTALE`, and the node loses the path. Always `Ok`
+    /// for a share that does not track host files.
+    pub(crate) fn check_current(&mut self, ino: u64) -> Result<(), i32> {
+        if !self.host_files {
+            return Ok(());
+        }
+        let Some(entry) = self.entries.get(&ino) else {
+            return Err(libc::ESTALE);
+        };
+        match std::fs::symlink_metadata(&entry.host_path) {
+            Ok(metadata) => self.check_opened(ino, &metadata),
+            Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
+                self.lose_path(ino);
+                Err(libc::ESTALE)
+            }
+            Err(error) => Err(super::io_error_to_errno(&error)),
+        }
+    }
+
+    /// `check_current` for a file already opened at the node's path, so that
+    /// nothing can change between the comparison and the use of the file.
+    pub(crate) fn check_opened(&mut self, ino: u64, metadata: &std::fs::Metadata) -> Result<(), i32> {
+        if !self.host_files {
+            return Ok(());
+        }
+        let found = Some(HostFile::of(metadata));
+        if self.entries.get(&ino).is_some_and(|entry| entry.host_file == found) {
+            return Ok(());
+        }
+        self.lose_path(ino);
+        Err(libc::ESTALE)
+    }
+
+    /// The node's path now leads elsewhere. A folder takes the entries below
+    /// it. The share root stays.
+    fn lose_path(&mut self, ino: u64) {
+        let Some(entry) = self.entries.get(&ino) else { return };
+        let path = Arc::clone(&entry.host_path);
+        if entry.host_file.is_some_and(|file| file.kind != S_IFDIR) {
+            self.invalidate_file(&path);
+        } else {
+            self.invalidate_tree(&path);
+        }
     }
 
     #[cfg(test)]
@@ -95,10 +186,15 @@ impl InodeTable {
         self.max_bytes = max_bytes;
     }
 
-    fn insert(&mut self, ino: u64, host_path: Arc<Path>, refcount: u64) {
+    fn insert(&mut self, ino: u64, host_path: Arc<Path>, refcount: u64, host_file: Option<HostFile>) {
         self.charged_bytes += entry_bytes(&host_path);
         self.by_path.insert(Arc::clone(&host_path), ino);
-        self.entries.insert(ino, InodeEntry { host_path, refcount });
+        let entry = InodeEntry {
+            host_path,
+            refcount,
+            host_file,
+        };
+        self.entries.insert(ino, entry);
     }
 
     fn remove(&mut self, ino: u64) {
@@ -206,17 +302,35 @@ impl InodeTable {
     /// when the table is full.
     /// Validates path traversal security: the resolved path must be under root.
     pub fn lookup(&mut self, parent_ino: u64, name: &[u8]) -> Result<u64, i32> {
-        let entry_path = self.resolve_child(parent_ino, name).ok_or(libc::ENOENT)?;
+        let Some(entry_path) = self.resolve_child(parent_ino, name) else {
+            // A node kept for a name the host removed would otherwise be
+            // handed to the next file of that name.
+            if self.host_files {
+                // Found in memory: a missing name is common and costs no
+                // further look at the host.
+                let gone = self.get(parent_ino).zip(valid_child_name(name));
+                let gone = gone.map(|(parent, name)| parent.join(name));
+                if let Some(&ino) = gone.and_then(|path| self.by_path.get(path.as_path())) {
+                    self.lose_path(ino);
+                }
+            }
+            return Err(libc::ENOENT);
+        };
+        let host_file = self.host_files.then(|| HostFile::at(&entry_path)).flatten();
         if let Some(&ino) = self.by_path.get(entry_path.as_path()) {
             if let Some(entry) = self.entries.get_mut(&ino) {
-                entry.refcount = entry.refcount.saturating_add(1);
+                if entry.host_file == host_file {
+                    entry.refcount = entry.refcount.saturating_add(1);
+                    return Ok(ino);
+                }
+                // The host replaced the file: the old node is not this one.
+                self.lose_path(ino);
             }
-            return Ok(ino);
         }
         self.ensure_room_for(entry_bytes(&entry_path))?;
         let ino = self.next_ino;
         self.next_ino += 1;
-        self.insert(ino, entry_path.into(), 1);
+        self.insert(ino, entry_path.into(), 1, host_file);
         Ok(ino)
     }
 
@@ -284,9 +398,9 @@ impl InodeTable {
             } else {
                 new_path.join(suffix)
             };
-            let refcount = entry.refcount;
+            let (refcount, host_file) = (entry.refcount, entry.host_file);
             self.remove(ino);
-            self.insert(ino, host_path.into(), refcount);
+            self.insert(ino, host_path.into(), refcount, host_file);
         }
     }
 
@@ -407,7 +521,7 @@ impl InodeTable {
             if table.entries.contains_key(&entry.ino) {
                 bail!("VirtioFS inode checkpoint contains duplicate inode {}", entry.ino);
             }
-            table.insert(entry.ino, host_path.into(), entry.refcount);
+            table.insert(entry.ino, host_path.into(), entry.refcount, None);
         }
         let root = table
             .entries

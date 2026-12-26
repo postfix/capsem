@@ -29,43 +29,18 @@ impl FuseProcessor {
             Some(s) => s,
             None => return fuse::error_response(header.unique, -libc::EIO),
         };
-        let path = match self.inodes.get(header.nodeid) {
-            Some(p) => p.clone(),
-            None => return fuse::error_response(header.unique, -libc::ENOENT),
-        };
-        // Containment: opening follows a final symlink, and a guest symlink can
-        // point outside the share. Resolve to a canonical in-share path first
-        // (intra-workspace symlinks still work); refuse anything that escapes.
-        let path = match self.inodes.contained_target(&path) {
-            Some(p) => p,
-            None => return fuse::error_response(header.unique, -libc::EACCES),
-        };
-        // Only regular files are opened here (the guest kernel handles FIFOs
-        // and devices itself); open(2) on a FIFO would park the single FUSE
-        // worker until a peer appeared, taking the whole share with it.
-        if let Err(errno) = require_regular_file(&path) {
-            return fuse::error_response(header.unique, -errno);
-        }
-
         let flags = open_in.flags as i32;
         let accmode = flags & libc::O_ACCMODE;
-        if self.read_only && accmode != libc::O_RDONLY {
-            return fuse::error_response(header.unique, -libc::EROFS);
-        }
-
         let readable = accmode == libc::O_RDONLY || accmode == libc::O_RDWR;
         let writable = accmode == libc::O_WRONLY || accmode == libc::O_RDWR;
         let append = flags & libc::O_APPEND != 0;
-        let file = match std::fs::OpenOptions::new()
-            .read(readable)
-            .write(writable)
-            .append(append)
-            .truncate(flags & libc::O_TRUNC != 0)
-            .custom_flags(NO_FOLLOW_FLAGS)
-            .open(&path)
-        {
-            Ok(f) => f,
-            Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+        let file = match self.open_node(header.nodeid, flags) {
+            Ok(file) => file,
+            Err(errno) => {
+                // Whatever the open met, a replaced or deleted file is stale.
+                let errno = self.inodes.check_current(header.nodeid).err().unwrap_or(errno);
+                return fuse::error_response(header.unique, -errno);
+            }
         };
 
         let fh = match self
@@ -81,6 +56,68 @@ impl FuseProcessor {
             padding: 0,
         };
         fuse::success_response(header.unique, fuse::as_bytes(&open_out))
+    }
+
+    /// The host file of node `ino`, opened as an OPEN with `flags` asks.
+    fn open_node(&mut self, ino: u64, flags: i32) -> Result<std::fs::File, i32> {
+        let path = self.inodes.get(ino).cloned().ok_or(libc::ENOENT)?;
+        // Containment: opening follows a final symlink, and a guest symlink can
+        // point outside the share. Resolve to a canonical in-share path first
+        // (intra-workspace symlinks still work); refuse anything that escapes.
+        let path = self.inodes.contained_target(&path).ok_or(libc::EACCES)?;
+        // Only regular files are opened here (the guest kernel handles FIFOs
+        // and devices itself); open(2) on a FIFO would park the single FUSE
+        // worker until a peer appeared, taking the whole share with it.
+        require_regular_file(&path)?;
+
+        let accmode = flags & libc::O_ACCMODE;
+        if self.read_only && accmode != libc::O_RDONLY {
+            return Err(libc::EROFS);
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(accmode == libc::O_RDONLY || accmode == libc::O_RDWR)
+            .write(accmode == libc::O_WRONLY || accmode == libc::O_RDWR);
+        self.open_checked(ino, &path, &mut options, flags)
+    }
+
+    /// Open `path` for node `ino`. In a share the host edits, the opened file
+    /// is compared with the node before it is truncated, so a file that was
+    /// put at the path is never emptied through the old node.
+    pub(super) fn open_checked(
+        &mut self,
+        ino: u64,
+        path: &std::path::Path,
+        options: &mut std::fs::OpenOptions,
+        flags: i32,
+    ) -> Result<std::fs::File, i32> {
+        let append = flags & libc::O_APPEND != 0;
+        let truncate = flags & libc::O_TRUNC != 0;
+        let after_check = truncate && self.inodes.tracks_host_files();
+        // The host open refuses a truncation that cannot write, or appends.
+        if after_check && (append || flags & libc::O_ACCMODE == libc::O_RDONLY) {
+            return Err(libc::EIO);
+        }
+        let file = options
+            .append(append)
+            .truncate(truncate && !after_check)
+            .custom_flags(NO_FOLLOW_FLAGS)
+            .open(path)
+            .map_err(|e| fuse::io_error_to_errno(&e))?;
+        self.check_file(ino, &file)?;
+        if after_check {
+            file.set_len(0).map_err(|e| fuse::io_error_to_errno(&e))?;
+        }
+        Ok(file)
+    }
+
+    /// Refuse, in a share the host edits, a file that is not node `ino`'s.
+    fn check_file(&mut self, ino: u64, file: &std::fs::File) -> Result<(), i32> {
+        if !self.inodes.tracks_host_files() {
+            return Ok(());
+        }
+        let metadata = file.metadata().map_err(|e| fuse::io_error_to_errno(&e))?;
+        self.inodes.check_opened(ino, &metadata)
     }
 
     pub(super) fn do_release(&mut self, header: &FuseInHeader, body: &[u8]) -> Vec<u8> {
@@ -177,6 +214,10 @@ impl FuseProcessor {
             None => return fuse::error_response(header.unique, -libc::EINVAL),
         };
 
+        if let Some(refusal) = self.refuse_stale(header, &[header.nodeid]) {
+            return refusal;
+        }
+
         // O_EXCL promises that the guest made the file, so an existing name of
         // any type, a link included, refuses it. The host can add the name after
         // the guest's own lookup. A name that appears after this lookup is
@@ -203,7 +244,7 @@ impl FuseProcessor {
                 let flags = create_in.flags as i32;
                 let accmode = flags & libc::O_ACCMODE;
                 let readable = accmode == libc::O_RDONLY || accmode == libc::O_RDWR;
-                let mode = create_in.mode & !create_in.umask;
+                let mode = self.masked_mode(create_in.mode & !create_in.umask, false);
                 let file = match std::fs::OpenOptions::new()
                     .read(readable)
                     .write(true)
@@ -225,18 +266,8 @@ impl FuseProcessor {
                     Ok(i) => i,
                     Err(errno) => return fuse::error_response(header.unique, -errno),
                 };
-                let fh = match self
-                    .file_handles
-                    .alloc_file(file, ino, readable, true, flags & libc::O_APPEND != 0)
-                {
-                    Some(fh) => fh,
-                    None => return fuse::error_response(header.unique, -libc::EMFILE),
-                };
-                let meta = match std::fs::symlink_metadata(&child_path) {
-                    Ok(m) => m,
-                    Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
-                };
-                return self.entry_and_open_response(header, ino, &meta, fh);
+                let opened = self.check_file(ino, &file).map(|()| (file, child_path));
+                return self.reply_created(header, ino, create_in.flags, opened);
             }
         };
 
@@ -246,39 +277,53 @@ impl FuseProcessor {
             Some(p) => p.clone(),
             None => return fuse::error_response(header.unique, -libc::EIO),
         };
-        let path = match self.inodes.contained_target(&stored) {
-            Some(p) => p,
-            None => return fuse::error_response(header.unique, -libc::EACCES),
-        };
-        if let Err(errno) = require_regular_file(&path) {
-            return fuse::error_response(header.unique, -errno);
-        }
-        let flags = create_in.flags as i32;
+        let opened = self.open_existing(ino, &stored, create_in.flags as i32);
+        self.reply_created(header, ino, create_in.flags, opened)
+    }
+
+    /// The existing file a CREATE named, opened for writing, and where it is.
+    fn open_existing(
+        &mut self,
+        ino: u64,
+        stored: &std::path::Path,
+        flags: i32,
+    ) -> Result<(std::fs::File, std::path::PathBuf), i32> {
+        let path = self.inodes.contained_target(stored).ok_or(libc::EACCES)?;
+        require_regular_file(&path)?;
+        let accmode = flags & libc::O_ACCMODE;
+        let mut options = std::fs::OpenOptions::new();
+        options
+            .read(accmode == libc::O_RDONLY || accmode == libc::O_RDWR)
+            .write(true);
+        // CREATE always writes, whatever access mode the guest names.
+        let file = self.open_checked(ino, &path, &mut options, flags & !libc::O_ACCMODE | libc::O_RDWR)?;
+        Ok((file, path))
+    }
+
+    /// Answer a CREATE of node `ino`. A refusal gives the guest no entry, so
+    /// it drops the reference the lookup took.
+    fn reply_created(
+        &mut self,
+        header: &FuseInHeader,
+        ino: u64,
+        flags: u32,
+        opened: Result<(std::fs::File, std::path::PathBuf), i32>,
+    ) -> Vec<u8> {
+        let flags = flags as i32;
         let accmode = flags & libc::O_ACCMODE;
         let readable = accmode == libc::O_RDONLY || accmode == libc::O_RDWR;
-        let file = match std::fs::OpenOptions::new()
-            .read(readable)
-            .write(true)
-            .append(flags & libc::O_APPEND != 0)
-            .truncate(flags & libc::O_TRUNC != 0)
-            .custom_flags(NO_FOLLOW_FLAGS)
-            .open(&path)
-        {
-            Ok(f) => f,
-            Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
-        };
-        let fh = match self
-            .file_handles
-            .alloc_file(file, ino, readable, true, flags & libc::O_APPEND != 0)
-        {
-            Some(fh) => fh,
-            None => return fuse::error_response(header.unique, -libc::EMFILE),
-        };
-        let meta = match std::fs::symlink_metadata(&path) {
-            Ok(m) => m,
-            Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
-        };
-        self.entry_and_open_response(header, ino, &meta, fh)
+        let reply = opened.and_then(|(file, path)| {
+            let meta = std::fs::symlink_metadata(path).map_err(|e| fuse::io_error_to_errno(&e))?;
+            let fh = self
+                .file_handles
+                .alloc_file(file, ino, readable, true, flags & libc::O_APPEND != 0)
+                .ok_or(libc::EMFILE)?;
+            Ok(self.entry_and_open_response(header, ino, &meta, fh))
+        });
+        reply.unwrap_or_else(|errno| {
+            self.inodes.forget(ino, 1);
+            fuse::error_response(header.unique, -errno)
+        })
     }
 
     pub(super) fn entry_and_open_response(

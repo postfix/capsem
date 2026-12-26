@@ -21,7 +21,8 @@
 "crates/capsem-agent/src/tun_pump.rs" = "b77a77db872cf985b6f4c3456c6d0594a850d434f084d2743903aac7ea9ed6c1"
 "crates/capsem-core/src/hypervisor/apple_vz/machine.rs" = "12cb27de40f21a8a237b1b148e84a0d04e1e8e5512c422953cbe92e61858b771"
 "crates/capsem-core/src/hypervisor/fuse/file_handles.rs" = "8c554b16db7c779aec5cb136aaa9f72d19a16ae58f9afbc6200ca7dbd45d8933"
-"crates/capsem-core/src/hypervisor/fuse/inode_table.rs" = "08d0ec17b21c19a660b3be17af74f223f01a8eb0e7b2f482f4579cd2a9e6e44f"
+# ESTALE for a node whose host file was replaced or deleted (host mounts).
+"crates/capsem-core/src/hypervisor/fuse/inode_table.rs" = "e4bee6ab029cc7d1582f44cba55acb7f2c7cd9cd14d9d8c87a2db67fbf73261e"
 "crates/capsem-core/src/hypervisor/fuse/mod.rs" = "9d369eaa322adb9caa7bb31e0027add0954e2b1227bd0f6f94b4d7eca6e16de6"
 "crates/capsem-core/src/hypervisor/kvm/mod.rs" = "85ae2c4d9a09c96a3ae2690112206a073b41d676a58a9f72ff637c5c462d098e"
 "crates/capsem-core/src/hypervisor/kvm/sys.rs" = "a0e1f5ef3f9831d714922ee8a364f254ae97906b455b4cdf7b145d86378f4bb6"
@@ -31,8 +32,10 @@
 "crates/capsem-core/src/hypervisor/kvm/virtio_console.rs" = "b0a92055b6ed9190b992f25a16b92b2aa0242b3c4be245d474410b0b2fa6cdeb"
 "crates/capsem-core/src/hypervisor/kvm/virtio_fs/mod.rs" = "1db3fba7a0e92768398b072029d4cc876321fbcf888984d43704c1133e6040f9"
 "crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_dir.rs" = "818271bed29b4269023c0bc12874274896e4e96a113d96a91c50d072870d4029"
-"crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_file.rs" = "d80c09cb4db88a3a51a26130a9f7c59efca9939106bfeecc6e1a77563699c247"
-"crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_meta.rs" = "0f7d15c1f44dffde8a3f6f2369877d3e5950a7cabef0ae99445bf3e1c8845969"
+# OPEN and CREATE return errnos so a stale node can override them (host mounts).
+"crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_file.rs" = "edc65cc115598b2952ed039bbc1974fa58b6e63e0b7b3044779a4d26e6ce7e23"
+# EBADF for a handle of another node in GETATTR and SETATTR (host mounts).
+"crates/capsem-core/src/hypervisor/kvm/virtio_fs/ops_meta.rs" = "70816f7cebf8a8d62f225e03f4f9d2d50debd67dd4aac37a955f4c42e7c77586"
 "crates/capsem-core/src/hypervisor/kvm/virtio_mmio.rs" = "f9797a518c8d6273151bc775f9a176a72f3b0a62e09cd4cd4fb636477b58627b"
 "crates/capsem-core/src/hypervisor/kvm/virtio_vsock.rs" = "aca9188c7c4e56c0e15e8e4e420ed829cfe60306d0d64e4db67007e833f28bf5"
 "crates/capsem-core/src/hypervisor/kvm/virtio_vsock/lifecycle.rs" = "17cbfdd024a0461db853abf616e0f9275d88b13540126dbe98dadad754043f32"

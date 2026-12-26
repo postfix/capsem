@@ -72,6 +72,12 @@ pub enum ConfigError {
 
 /// Trusted authority for metadata operations a confined KVM owner cannot
 /// safely perform itself.
+///
+/// Each VirtioFS share has its own instance, because its relative paths are
+/// relative to that share's folder. An implementation that asks another process
+/// names the folder by a share number, never by a host path: 0 is the
+/// session's `guest/` folder, and the mounted folder INDEX (tag
+/// `capsem-mount-INDEX`) is INDEX + 1, so 1 to 4.
 pub trait GuestMetadataAuthority: Send + Sync {
     fn set_mode(&self, relative_path: &[u8], mode: u16) -> std::io::Result<()>;
     fn set_times(
@@ -80,6 +86,14 @@ pub trait GuestMetadataAuthority: Send + Sync {
         atime: capsem_proto::upstream_grant::GuestFileTime,
         mtime: capsem_proto::upstream_grant::GuestFileTime,
     ) -> std::io::Result<()>;
+    /// The permission and special mode bits a new file, folder or device node
+    /// may have. All of them in the session workspace; a mounted host folder
+    /// gives 0o3777 for a folder and 0o1777 otherwise, so a guest cannot leave
+    /// a set-user-ID program there.
+    fn mode_mask(&self, is_folder: bool) -> u32 {
+        let _ = is_folder;
+        0o7777
+    }
 }
 
 /// A VirtioFS shared directory to expose to the guest via virtio-fs.
@@ -97,6 +111,12 @@ pub struct VirtioFsShare {
     /// VirtioFS server; Apple VZ serves the share itself, so there the
     /// service's disk watch is the only guard.
     pub disk_reserve: Option<crate::host_disk::DiskReserve>,
+    /// The host edits the folder while the guest uses it: true only for a
+    /// mounted host folder. The KVM server then lets the guest drop cached
+    /// contents on a change, keeps each node on the host file it was looked up
+    /// as, and keeps the set-group-ID bit a new folder inherits. Apple VZ
+    /// serves the share itself and ignores this.
+    pub host_edits: bool,
 }
 
 impl std::fmt::Debug for VirtioFsShare {
@@ -108,6 +128,7 @@ impl std::fmt::Debug for VirtioFsShare {
             .field("read_only", &self.read_only)
             .field("metadata_authority", &self.metadata_authority.is_some())
             .field("disk_reserve", &self.disk_reserve)
+            .field("host_edits", &self.host_edits)
             .finish()
     }
 }
@@ -236,6 +257,7 @@ impl VmConfigBuilder {
             read_only,
             metadata_authority: None,
             disk_reserve: None,
+            host_edits: false,
         });
         self
     }

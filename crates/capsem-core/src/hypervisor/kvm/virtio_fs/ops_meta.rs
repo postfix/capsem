@@ -1,7 +1,5 @@
 //! Metadata FUSE operations: INIT, LOOKUP, GETATTR, SETATTR, STATFS, FORGET.
 
-use std::os::unix::fs::OpenOptionsExt;
-
 use super::FuseProcessor;
 use crate::hypervisor::fuse::{self, *};
 use tracing::debug;
@@ -10,12 +8,40 @@ const MAX_FUSE_IO_SIZE: u32 = 1024 * 1024;
 const MAX_FUSE_IO_PAGES: u16 = (MAX_FUSE_IO_SIZE / 4096) as u16;
 const SUPPORTED_INIT_FLAGS: u32 = FUSE_ASYNC_READ | FUSE_BIG_WRITES | FUSE_MAX_PAGES;
 
+/// The SETATTR changes that reach a file only by its path.
+const PATH_ATTRIBUTES: u32 =
+    FATTR_MODE | FATTR_UID | FATTR_GID | FATTR_ATIME | FATTR_MTIME | FATTR_ATIME_NOW | FATTR_MTIME_NOW;
+
+fn attr_response(header: &FuseInHeader, meta: &std::fs::Metadata) -> Vec<u8> {
+    let attr_out = FuseAttrOut {
+        attr_valid: fuse::ATTR_CACHE_SECONDS,
+        attr_valid_nsec: 0,
+        dummy: 0,
+        attr: fuse::metadata_to_fuse_attr(header.nodeid, meta, header),
+    };
+    fuse::success_response(header.unique, fuse::as_bytes(&attr_out))
+}
+
+fn attr_of_open(header: &FuseInHeader, file: &std::fs::File) -> Vec<u8> {
+    match file.metadata() {
+        Ok(meta) => attr_response(header, &meta),
+        Err(e) => fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+    }
+}
+
 impl FuseProcessor {
     pub(super) fn do_init(&self, header: &FuseInHeader, body: &[u8]) -> Vec<u8> {
         let Some(init_in) = fuse::read_struct::<FuseInitIn>(body) else {
             return fuse::error_response(header.unique, -libc::EIO);
         };
-        let flags = init_in.flags & SUPPORTED_INIT_FLAGS;
+        // A guest drops its cached contents on a new time or size only if
+        // asked to, which matters where someone else changes the files.
+        let supported = if self.inodes.tracks_host_files() {
+            SUPPORTED_INIT_FLAGS | FUSE_AUTO_INVAL_DATA
+        } else {
+            SUPPORTED_INIT_FLAGS
+        };
+        let flags = init_in.flags & supported;
         let max_readahead = init_in.max_readahead.min(MAX_FUSE_IO_SIZE);
 
         let init_out = FuseInitOut {
@@ -54,6 +80,9 @@ impl FuseProcessor {
     }
 
     pub(super) fn do_lookup(&mut self, header: &FuseInHeader, body: &[u8]) -> Vec<u8> {
+        if let Some(refusal) = self.refuse_stale(header, &[header.nodeid]) {
+            return refusal;
+        }
         let name = match fuse::extract_name(body) {
             Some(n) => n,
             None => return fuse::error_response(header.unique, -libc::ENOENT),
@@ -83,7 +112,37 @@ impl FuseProcessor {
         fuse::success_response(header.unique, fuse::as_bytes(&entry))
     }
 
-    pub(super) fn do_getattr(&self, header: &FuseInHeader) -> Vec<u8> {
+    pub(super) fn do_getattr(&mut self, header: &FuseInHeader, body: &[u8]) -> Vec<u8> {
+        // A missing or short body names no handle.
+        let handle = fuse::read_struct::<FuseGetattrIn>(body)
+            .filter(|getattr| getattr.getattr_flags & FUSE_GETATTR_FH != 0)
+            .map(|getattr| getattr.fh);
+        self.getattr_reply(header, handle)
+    }
+
+    /// The node's attributes. In a share the host edits, a handle answers from
+    /// its open file, and so does the node alone once the host has replaced or
+    /// deleted the file at its path.
+    fn getattr_reply(&mut self, header: &FuseInHeader, handle: Option<u64>) -> Vec<u8> {
+        if !self.inodes.tracks_host_files() {
+            return self.getattr_path(header);
+        }
+        if let Some(fh) = handle {
+            return match self.file_handles.file_of(fh, header.nodeid) {
+                Some(file) => attr_of_open(header, file),
+                None => fuse::error_response(header.unique, -libc::EBADF),
+            };
+        }
+        match self.inodes.check_current(header.nodeid) {
+            Ok(()) => self.getattr_path(header),
+            Err(errno) => match self.file_handles.file_for_inode(header.nodeid) {
+                Some(file) => attr_of_open(header, file),
+                None => fuse::error_response(header.unique, -errno),
+            },
+        }
+    }
+
+    fn getattr_path(&self, header: &FuseInHeader) -> Vec<u8> {
         let path = match self.inodes.get(header.nodeid) {
             Some(p) => p.clone(),
             None => return fuse::error_response(header.unique, -libc::ENOENT),
@@ -95,14 +154,7 @@ impl FuseProcessor {
             Ok(m) => m,
             Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
         };
-
-        let attr_out = FuseAttrOut {
-            attr_valid: fuse::ATTR_CACHE_SECONDS,
-            attr_valid_nsec: 0,
-            dummy: 0,
-            attr: fuse::metadata_to_fuse_attr(header.nodeid, &meta, header),
-        };
-        fuse::success_response(header.unique, fuse::as_bytes(&attr_out))
+        attr_response(header, &meta)
     }
 
     pub(super) fn do_setattr(&mut self, header: &FuseInHeader, body: &[u8]) -> Vec<u8> {
@@ -113,6 +165,21 @@ impl FuseProcessor {
             Some(s) => s,
             None => return fuse::error_response(header.unique, -libc::EIO),
         };
+        // In a share the host edits, a size change through a handle reaches
+        // the open file, never whatever is now at the node's path.
+        let handle = (self.inodes.tracks_host_files() && attr_in.valid & FATTR_FH != 0).then_some(attr_in.fh);
+        if let Some(fh) = handle {
+            if attr_in.valid & FATTR_SIZE != 0 && attr_in.valid & PATH_ATTRIBUTES == 0 {
+                return match self.set_open_size(header.nodeid, fh, attr_in.size) {
+                    Ok(()) => self.getattr_reply(header, handle),
+                    Err(errno) => fuse::error_response(header.unique, -errno),
+                };
+            }
+        }
+        // Everything else is by path: a stale node changes nothing at all.
+        if let Some(refusal) = self.refuse_stale(header, &[header.nodeid]) {
+            return refusal;
+        }
         let path = match self.inodes.get(header.nodeid) {
             Some(p) => p.clone(),
             None => return fuse::error_response(header.unique, -libc::ENOENT),
@@ -135,19 +202,12 @@ impl FuseProcessor {
             }
         }
         if attr_in.valid & FATTR_SIZE != 0 {
-            if let Err(errno) = super::ops_file::require_regular_file(&path) {
-                return fuse::error_response(header.unique, -errno);
-            }
-            let file = match std::fs::OpenOptions::new()
-                .write(true)
-                .custom_flags(super::ops_file::NO_FOLLOW_FLAGS)
-                .open(&path)
-            {
-                Ok(f) => f,
-                Err(e) => return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e)),
+            let resized = match handle {
+                Some(fh) => self.set_open_size(header.nodeid, fh, attr_in.size),
+                None => self.set_path_size(header.nodeid, &path, attr_in.size),
             };
-            if let Err(e) = file.set_len(attr_in.size) {
-                return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e));
+            if let Err(errno) = resized {
+                return fuse::error_response(header.unique, -errno);
             }
         }
         // Ownership is not part of the share: every entry reads back as 0:0,
@@ -182,7 +242,20 @@ impl FuseProcessor {
             }
         }
 
-        self.do_getattr(header)
+        self.getattr_reply(header, handle)
+    }
+
+    fn set_open_size(&self, ino: u64, fh: u64, size: u64) -> Result<(), i32> {
+        let file = self.file_handles.file_of(fh, ino).ok_or(libc::EBADF)?;
+        file.set_len(size).map_err(|e| fuse::io_error_to_errno(&e))
+    }
+
+    fn set_path_size(&mut self, ino: u64, path: &std::path::Path, size: u64) -> Result<(), i32> {
+        super::ops_file::require_regular_file(path)?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true);
+        let file = self.open_checked(ino, path, &mut options, libc::O_WRONLY)?;
+        file.set_len(size).map_err(|e| fuse::io_error_to_errno(&e))
     }
 
     pub(super) fn do_statfs(&self, header: &FuseInHeader) -> Vec<u8> {

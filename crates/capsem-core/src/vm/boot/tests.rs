@@ -102,6 +102,7 @@ fn virtiofs_cmdline_append() {
         read_only: false,
         metadata_authority: None,
         disk_reserve: None,
+        host_edits: false,
     }];
     let effective = effective_kernel_cmdline(base, &shares, None);
     assert!(effective.contains("capsem.storage=virtiofs"));

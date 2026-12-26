@@ -340,3 +340,123 @@ fn restore_refuses_a_changed_name_the_guest_holds_open() {
     let error = InodeTable::restore(&dir, &snapshot, &handles).err().unwrap();
     assert!(error.to_string().contains("identity changed"), "{error:#}");
 }
+
+// Host files behind the nodes of a share the host edits.
+
+fn tracked(dir: &std::path::Path) -> InodeTable {
+    let mut table = InodeTable::new(dir).unwrap();
+    table.track_host_files();
+    table
+}
+
+/// What an editor or Git does: write a new file, rename it over the old one.
+/// Both exist for a moment, so the new one has another inode number.
+fn replace(dir: &std::path::Path, name: &str, content: &[u8]) {
+    let new = dir.join(format!("{name}.new"));
+    std::fs::write(&new, content).unwrap();
+    std::fs::rename(new, dir.join(name)).unwrap();
+}
+
+#[test]
+fn a_replaced_file_loses_its_path_and_the_name_gets_a_new_inode() {
+    let dir = temp_share("tracked-replaced");
+    std::fs::write(dir.join("f"), b"old").unwrap();
+    let mut table = tracked(&dir);
+    let old = table.lookup(1, b"f").unwrap();
+    assert_eq!(table.check_current(old), Ok(()));
+    replace(&dir, "f", b"new");
+
+    let new = table.lookup(1, b"f").unwrap();
+    assert_ne!(new, old);
+    assert!(table.get(old).is_none(), "the old node kept the new file's path");
+    assert_eq!(table.check_current(old), Err(libc::ESTALE));
+    assert_eq!(table.check_current(new), Ok(()));
+}
+
+#[test]
+fn a_use_of_a_replaced_or_deleted_node_is_stale() {
+    let dir = temp_share("tracked-stale");
+    std::fs::write(dir.join("replaced"), b"old").unwrap();
+    std::fs::write(dir.join("deleted"), b"old").unwrap();
+    let mut table = tracked(&dir);
+    let replaced = table.lookup(1, b"replaced").unwrap();
+    let deleted = table.lookup(1, b"deleted").unwrap();
+    replace(&dir, "replaced", b"new");
+    std::fs::remove_file(dir.join("deleted")).unwrap();
+
+    for ino in [replaced, deleted] {
+        assert_eq!(table.check_current(ino), Err(libc::ESTALE));
+        assert!(table.get(ino).is_none());
+    }
+}
+
+#[test]
+fn a_name_found_missing_forgets_its_node() {
+    let dir = temp_share("tracked-gone");
+    std::fs::write(dir.join("f"), b"old").unwrap();
+    let mut table = tracked(&dir);
+    let old = table.lookup(1, b"f").unwrap();
+    std::fs::remove_file(dir.join("f")).unwrap();
+    assert_eq!(table.lookup(1, b"f"), Err(libc::ENOENT));
+    assert!(table.get(old).is_none());
+
+    // The host file system may give the new file the old inode number.
+    std::fs::write(dir.join("f"), b"new").unwrap();
+    assert_ne!(table.lookup(1, b"f").unwrap(), old);
+}
+
+#[test]
+fn a_replaced_folder_takes_the_entries_below_it() {
+    let dir = temp_share("tracked-folder");
+    std::fs::create_dir_all(dir.join("d/sub")).unwrap();
+    std::fs::write(dir.join("d/sub/f"), b"old").unwrap();
+    let mut table = tracked(&dir);
+    let d = table.lookup(1, b"d").unwrap();
+    let sub = table.lookup(d, b"sub").unwrap();
+    let f = table.lookup(sub, b"f").unwrap();
+    std::fs::rename(dir.join("d"), dir.join("d.old")).unwrap();
+    std::fs::create_dir(dir.join("d")).unwrap();
+
+    assert_eq!(table.check_current(d), Err(libc::ESTALE));
+    for ino in [d, sub, f] {
+        assert!(table.get(ino).is_none(), "inode {ino} kept its path");
+    }
+}
+
+#[test]
+fn a_replaced_share_root_is_stale_and_keeps_its_entry() {
+    let base = tempfile::tempdir().unwrap();
+    let root = base.path().join("root");
+    std::fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
+    let mut table = tracked(&root);
+    std::fs::rename(&root, root.with_extension("old")).unwrap();
+    std::fs::create_dir(&root).unwrap();
+
+    assert_eq!(table.check_current(1), Err(libc::ESTALE));
+    assert!(table.get(1).is_some(), "FUSE node 1 is never removed");
+}
+
+#[test]
+fn a_guest_rename_keeps_the_host_file_of_the_node() {
+    let dir = temp_share("tracked-rename");
+    std::fs::write(dir.join("a"), b"x").unwrap();
+    let mut table = tracked(&dir);
+    let ino = table.lookup(1, b"a").unwrap();
+    std::fs::rename(dir.join("a"), dir.join("b")).unwrap();
+    table.rename_path(&dir.join("a"), &dir.join("b"));
+    assert_eq!(table.check_current(ino), Ok(()));
+    replace(&dir, "b", b"new");
+    assert_eq!(table.check_current(ino), Err(libc::ESTALE));
+}
+
+#[test]
+fn a_share_the_host_does_not_edit_keeps_naming_paths() {
+    let dir = temp_share("untracked");
+    std::fs::write(dir.join("f"), b"old").unwrap();
+    let mut table = InodeTable::new(&dir).unwrap();
+    let ino = table.lookup(1, b"f").unwrap();
+    replace(&dir, "f", b"new");
+    assert_eq!(table.check_current(ino), Ok(()));
+    assert_eq!(table.lookup(1, b"f").unwrap(), ino);
+}

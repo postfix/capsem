@@ -11,8 +11,13 @@ use std::os::unix::{
 use super::FuseProcessor;
 use crate::hypervisor::fuse::{self, *};
 
+const SET_GROUP_ID: u32 = 0o2000;
+
 impl FuseProcessor {
     pub(super) fn do_opendir(&mut self, header: &FuseInHeader) -> Vec<u8> {
+        if let Some(refusal) = self.refuse_stale(header, &[header.nodeid]) {
+            return refusal;
+        }
         if self.inodes.get(header.nodeid).is_none() {
             return fuse::error_response(header.unique, -libc::ENOENT);
         }
@@ -115,6 +120,9 @@ impl FuseProcessor {
         if self.read_only {
             return fuse::error_response(header.unique, -libc::EROFS);
         }
+        if let Some(refusal) = self.refuse_stale(header, &[header.nodeid]) {
+            return refusal;
+        }
         let mkdir_in: FuseMkdirIn = match fuse::read_struct(body) {
             Some(s) => s,
             None => return fuse::error_response(header.unique, -libc::EIO),
@@ -131,13 +139,17 @@ impl FuseProcessor {
         if let Err(errno) = self.inodes.ensure_room().and_then(|()| self.admit_growth(0)) {
             return fuse::error_response(header.unique, -errno);
         }
-        if let Err(e) = std::fs::DirBuilder::new()
-            .mode(mkdir_in.mode & !mkdir_in.umask)
-            .create(&child_path)
-        {
+        let mut mode = self.masked_mode(mkdir_in.mode & !mkdir_in.umask, true);
+        if let Err(e) = std::fs::DirBuilder::new().mode(mode).create(&child_path) {
             return fuse::error_response(header.unique, -fuse::io_error_to_errno(&e));
         }
-        if let Err(error) = self.set_guest_mode(&child_path, mkdir_in.mode & !mkdir_in.umask) {
+        // In a mount, a parent with the set-group-ID bit gave the new folder
+        // that bit. The guest does not send it, so setting the requested mode
+        // alone would take it away.
+        if self.inodes.tracks_host_files() {
+            mode |= std::fs::symlink_metadata(&child_path).map_or(0, |meta| meta.mode() & SET_GROUP_ID);
+        }
+        if let Err(error) = self.set_guest_mode(&child_path, mode) {
             let _ = std::fs::remove_dir(&child_path);
             return fuse::error_response(header.unique, -fuse::io_error_to_errno(&error));
         }
@@ -166,6 +178,9 @@ impl FuseProcessor {
         if self.read_only {
             return fuse::error_response(header.unique, -libc::EROFS);
         }
+        if let Some(refusal) = self.refuse_stale(header, &[header.nodeid]) {
+            return refusal;
+        }
         let name = match fuse::extract_name(body) {
             Some(n) => n,
             None => return fuse::error_response(header.unique, -libc::EINVAL),
@@ -186,6 +201,9 @@ impl FuseProcessor {
     pub(super) fn do_rmdir(&mut self, header: &FuseInHeader, body: &[u8]) -> Vec<u8> {
         if self.read_only {
             return fuse::error_response(header.unique, -libc::EROFS);
+        }
+        if let Some(refusal) = self.refuse_stale(header, &[header.nodeid]) {
+            return refusal;
         }
         let name = match fuse::extract_name(body) {
             Some(n) => n,
@@ -235,6 +253,9 @@ impl FuseProcessor {
     }
 
     fn rename_impl(&mut self, header: &FuseInHeader, newdir: u64, names_buf: &[u8], no_replace: bool) -> Vec<u8> {
+        if let Some(refusal) = self.refuse_stale(header, &[header.nodeid, newdir]) {
+            return refusal;
+        }
         let (old_name, new_name) = match fuse::extract_two_names(names_buf) {
             Some(n) => n,
             None => return fuse::error_response(header.unique, -libc::EINVAL),
@@ -281,6 +302,9 @@ impl FuseProcessor {
         if self.read_only {
             return fuse::error_response(header.unique, -libc::EROFS);
         }
+        if let Some(refusal) = self.refuse_stale(header, &[header.nodeid]) {
+            return refusal;
+        }
         let mk: FuseMknodIn = match fuse::read_struct(body) {
             Some(s) => s,
             None => return fuse::error_response(header.unique, -libc::EIO),
@@ -296,6 +320,10 @@ impl FuseProcessor {
         if let Err(errno) = self.inodes.ensure_room().and_then(|()| self.admit_growth(0)) {
             return fuse::error_response(header.unique, -errno);
         }
+        let mk = FuseMknodIn {
+            mode: self.masked_mode(mk.mode, false),
+            ..mk
+        };
         let c_path = match std::ffi::CString::new(child_path.as_os_str().as_encoded_bytes()) {
             Ok(c) => c,
             Err(_) => return fuse::error_response(header.unique, -libc::EINVAL),
@@ -326,6 +354,9 @@ impl FuseProcessor {
     pub(super) fn do_symlink(&mut self, header: &FuseInHeader, body: &[u8]) -> Vec<u8> {
         if self.read_only {
             return fuse::error_response(header.unique, -libc::EROFS);
+        }
+        if let Some(refusal) = self.refuse_stale(header, &[header.nodeid]) {
+            return refusal;
         }
         let (name, target) = match fuse::extract_two_names(body) {
             Some(n) => n,
@@ -368,7 +399,10 @@ impl FuseProcessor {
         fuse::success_response(header.unique, fuse::as_bytes(&entry))
     }
 
-    pub(super) fn do_readlink(&self, header: &FuseInHeader) -> Vec<u8> {
+    pub(super) fn do_readlink(&mut self, header: &FuseInHeader) -> Vec<u8> {
+        if let Some(refusal) = self.refuse_stale(header, &[header.nodeid]) {
+            return refusal;
+        }
         let path = match self.inodes.get(header.nodeid) {
             Some(p) => p.clone(),
             None => return fuse::error_response(header.unique, -libc::ENOENT),
@@ -390,6 +424,9 @@ impl FuseProcessor {
             Some(s) => s,
             None => return fuse::error_response(header.unique, -libc::EIO),
         };
+        if let Some(refusal) = self.refuse_stale(header, &[link_in.oldnodeid, header.nodeid]) {
+            return refusal;
+        }
         let name = match fuse::extract_name(&body[std::mem::size_of::<FuseLinkIn>()..]) {
             Some(n) => n,
             None => return fuse::error_response(header.unique, -libc::EINVAL),

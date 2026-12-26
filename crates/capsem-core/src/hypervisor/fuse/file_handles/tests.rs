@@ -80,3 +80,26 @@ fn directory_budget_is_shared_and_returned_on_remove() {
     fht.remove(fh);
     assert_eq!(fht.dir_budget_remaining(), 100);
 }
+
+#[test]
+fn an_open_file_is_found_by_its_handle_and_node_or_by_the_node_alone() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = temp_share("fh-by-node");
+    std::fs::write(dir.join("a"), b"a").unwrap();
+    std::fs::write(dir.join("b"), b"bb").unwrap();
+    let open = |name| std::fs::File::open(dir.join(name)).unwrap();
+    let mut fht = FileHandleTable::new();
+    let a = fht.alloc_file(open("a"), 7, true, false, false).unwrap();
+    let b = fht.alloc_file(open("b"), 8, true, false, false).unwrap();
+    let listing = fht.alloc_dir(9, 0, 0, DirListing::default()).unwrap();
+    let size = |file: Option<&std::fs::File>| file.map(|file| file.metadata().unwrap().size());
+
+    assert_eq!(size(fht.file_of(a, 7)), Some(1));
+    // A guest names both; a handle of another node is not this node's file.
+    assert!(fht.file_of(a, 8).is_none());
+    assert!(fht.file_of(listing, 9).is_none());
+    assert_eq!(size(fht.file_for_inode(8)), Some(2));
+    assert!(fht.file_for_inode(9).is_none());
+    fht.remove(b);
+    assert!(fht.file_for_inode(8).is_none());
+}

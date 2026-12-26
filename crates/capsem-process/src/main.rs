@@ -369,6 +369,7 @@ fn main() -> Result<()> {
             read_only: false,
             metadata_authority: Some(upstream_grants.clone()),
             disk_reserve: Some(disk_reserve),
+            host_edits: false,
         },
         VirtioFsShare {
             tag: capsem_core::session::IMAGE_SHARE_TAG.into(),
@@ -376,6 +377,7 @@ fn main() -> Result<()> {
             read_only: true,
             metadata_authority: None,
             disk_reserve: None,
+            host_edits: false,
         },
     ];
 
