@@ -533,6 +533,83 @@ fn below_workspace(target: &str) -> Option<PathBuf> {
     (root && view).then(|| components.as_path().to_path_buf())
 }
 
+/// The mounts of a VM, from the running instance or else from its record.
+pub(crate) fn mounts_of(state: &ServiceState, id: &str) -> Vec<HostMount> {
+    let running = state
+        .instances
+        .lock()
+        .unwrap()
+        .get(id)
+        .map(|instance| instance.mounts.clone());
+    running.unwrap_or_else(|| {
+        crate::vm_lifecycle::find_persistent_entry_by_route_id(state, id)
+            .map(|entry| entry.mounts)
+            .unwrap_or_default()
+    })
+}
+
+/// The names of a path, without empty and `.` components.
+fn names(path: &str) -> Vec<&str> {
+    path.split('/').filter(|name| !matches!(*name, "" | ".")).collect()
+}
+
+/// A target as a path in the session workspace, when the workspace shows it.
+fn in_workspace(target: &str) -> Option<Vec<&str>> {
+    match names(target).split_first() {
+        Some((&("workspace" | "home"), rest)) => Some(rest.to_vec()),
+        _ => None,
+    }
+}
+
+fn same_name(left: &str, right: &str, ignore_case: bool) -> bool {
+    left == right || ignore_case && left.eq_ignore_ascii_case(right)
+}
+
+/// Refuse a file transfer at or below a mount's target: it would reach the
+/// folder underneath the mount. `relative` is the path in the session
+/// workspace, empty for the workspace itself.
+pub(crate) fn refuse_transfer(mounts: &[HostMount], relative: &str) -> Result<(), AppError> {
+    transfer_refusal(mounts, relative, cfg!(target_os = "macos"))
+}
+
+/// [`refuse_transfer`] on a file system that ignores ASCII case, or not.
+pub(crate) fn transfer_refusal(mounts: &[HostMount], relative: &str, ignore_case: bool) -> Result<(), AppError> {
+    let path = names(relative);
+    for mount in mounts {
+        let Some(target) = in_workspace(&mount.target) else {
+            continue;
+        };
+        if path.len() >= target.len() && target.iter().zip(&path).all(|(a, b)| same_name(a, b, ignore_case)) {
+            let host = path[target.len()..]
+                .iter()
+                .fold(PathBuf::from(&mount.source), |host, name| host.join(name));
+            return Err(AppError::new(
+                StatusCode::CONFLICT,
+                format!(
+                    "{relative:?} is in the host folder mounted at {:?}; use {host:?} on the host instead",
+                    mount.target
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Whether `relative`, a path in the session workspace, is a mount's target.
+pub(crate) fn is_mount_point(mounts: &[HostMount], relative: &str) -> bool {
+    let path = names(relative);
+    mounts
+        .iter()
+        .filter_map(|mount| in_workspace(&mount.target))
+        .any(|target| {
+            target.len() == path.len()
+                && target
+                    .iter()
+                    .zip(&path)
+                    .all(|(a, b)| same_name(a, b, cfg!(target_os = "macos")))
+        })
+}
+
 /// [`refuse_repositories`] for the environment revision that a start will use.
 /// Blocking: call it from a worker that may wait for the store.
 pub(crate) fn refuse_environment_repositories(

@@ -9,6 +9,7 @@ export const FileListEntrySchema: z.ZodType<FileListEntry> = z.object({
   "is_text": z.boolean().nullable().exactOptional(),
   "label": z.string().nullable().exactOptional(),
   "mime": z.string().nullable().exactOptional(),
+  "mount": z.boolean().exactOptional(),
   "mtime": z.int().min(0),
   "name": z.string(),
   "path": z.string(),

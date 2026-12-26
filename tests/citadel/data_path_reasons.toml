@@ -280,7 +280,7 @@ json = { count = 3, reason = "durable" }
 json = { count = 8, reason = "container" }
 
 [sources."crates/capsem-core/src/container/stage.rs"]
-json = { count = 20, reason = "launch-controls" }
+json = { count = 24, reason = "launch-controls" }
 
 [sources."crates/capsem-core/src/container/workspace_owner.rs"]
 json = { count = 5, reason = "launch-controls" }

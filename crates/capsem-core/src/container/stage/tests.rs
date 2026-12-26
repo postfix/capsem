@@ -19,7 +19,16 @@ fn launch_options_keep_environment_and_actual_owner_identity_outside_policy_byte
         repositories: &[],
     };
     let resources = super::super::workload_resources(2048, 2).unwrap();
-    let files = stage_plan(image, &[], &BTreeMap::new(), resources, DeclaredSurface::Terminal).unwrap();
+    let files = stage_plan(
+        image,
+        &[],
+        &BTreeMap::new(),
+        resources,
+        DeclaredSurface::Terminal,
+        &[],
+        None,
+    )
+    .unwrap();
     let value: serde_json::Value = serde_json::from_slice(&files[0].bytes).unwrap();
     assert_eq!(value["environment"], serde_json::to_value(context).unwrap());
     let invalid = EnvironmentLaunchContext {
@@ -37,7 +46,9 @@ fn launch_options_keep_environment_and_actual_owner_identity_outside_policy_byte
         &[],
         &BTreeMap::new(),
         resources,
-        DeclaredSurface::Terminal
+        DeclaredSurface::Terminal,
+        &[],
+        None
     )
     .is_err());
 }
@@ -59,9 +70,27 @@ fn repository_launch_options_carry_only_the_approved_checkout_inputs() {
     let mut image = StageImage::from(MANIFEST);
     image.repositories = &repositories;
     let resources = super::super::workload_resources(2048, 2).unwrap();
-    assert!(stage_plan(image, &[], &BTreeMap::new(), resources, DeclaredSurface::Terminal).is_err());
+    assert!(stage_plan(
+        image,
+        &[],
+        &BTreeMap::new(),
+        resources,
+        DeclaredSurface::Terminal,
+        &[],
+        None
+    )
+    .is_err());
     image.environment = Some(&context);
-    let files = stage_plan(image, &[], &BTreeMap::new(), resources, DeclaredSurface::Terminal).unwrap();
+    let files = stage_plan(
+        image,
+        &[],
+        &BTreeMap::new(),
+        resources,
+        DeclaredSurface::Terminal,
+        &[],
+        None,
+    )
+    .unwrap();
     let options: serde_json::Value = serde_json::from_slice(&files[0].bytes).unwrap();
     assert_eq!(
         options["repositories"],
@@ -88,7 +117,16 @@ fn published_root_stage_metadata_is_typed_and_keeps_the_single_stage_path() {
         repositories: &[],
     };
     let resources = super::super::workload_resources(2048, 2).unwrap();
-    let plan = stage_plan(image, &[], &BTreeMap::new(), resources, DeclaredSurface::Terminal).unwrap();
+    let plan = stage_plan(
+        image,
+        &[],
+        &BTreeMap::new(),
+        resources,
+        DeclaredSurface::Terminal,
+        &[],
+        None,
+    )
+    .unwrap();
     assert_eq!(
         plan.iter().map(|file| file.name.as_str()).collect::<Vec<_>>(),
         [
@@ -101,6 +139,7 @@ fn published_root_stage_metadata_is_typed_and_keeps_the_single_stage_path() {
             "runtime_userns.py",
             "runtime_workspace.py",
             "runtime_home.py",
+            "runtime_mounts.py",
             "launch.py"
         ]
     );
@@ -120,7 +159,16 @@ fn published_root_stage_metadata_is_typed_and_keeps_the_single_stage_path() {
     );
 
     let owned = MANIFEST.to_owned();
-    let without = stage_plan(&owned, &[], &BTreeMap::new(), resources, DeclaredSurface::Terminal).unwrap();
+    let without = stage_plan(
+        &owned,
+        &[],
+        &BTreeMap::new(),
+        resources,
+        DeclaredSurface::Terminal,
+        &[],
+        None,
+    )
+    .unwrap();
     let options: serde_json::Value = serde_json::from_slice(&without[0].bytes).unwrap();
     assert!(
         options.get("rootfs").is_none(),
@@ -143,7 +191,16 @@ fn published_root_stage_metadata_rejects_bad_digests_and_out_of_bound_sizes() {
             startup: None,
             repositories: &[],
         };
-        assert!(stage_plan(image, &[], &BTreeMap::new(), resources, DeclaredSurface::Terminal).is_err());
+        assert!(stage_plan(
+            image,
+            &[],
+            &BTreeMap::new(),
+            resources,
+            DeclaredSurface::Terminal,
+            &[],
+            None
+        )
+        .is_err());
     }
 }
 
@@ -161,7 +218,7 @@ fn stage_plan_writes_only_options_and_launcher_modules() {
         DeclaredSurface::Terminal,
         "a layout naming no manifest declares nothing"
     );
-    let plan = stage_plan(MANIFEST, &["serve".to_string()], &env, resources, surface).unwrap();
+    let plan = stage_plan(MANIFEST, &["serve".to_string()], &env, resources, surface, &[], None).unwrap();
     let names: Vec<&str> = plan.iter().map(|file| file.name.as_str()).collect();
     assert_eq!(
         names,
@@ -175,6 +232,7 @@ fn stage_plan_writes_only_options_and_launcher_modules() {
             "runtime_userns.py",
             "runtime_workspace.py",
             "runtime_home.py",
+            "runtime_mounts.py",
             "launch.py"
         ]
     );
@@ -217,7 +275,7 @@ fn stage_plan_writes_only_options_and_launcher_modules() {
     );
     let resources = super::super::workload_resources(2048, 2).unwrap();
     assert!(
-        stage_plan("sha256:short", &[], &BTreeMap::new(), resources, surface).is_err(),
+        stage_plan("sha256:short", &[], &BTreeMap::new(), resources, surface, &[], None).is_err(),
         "the stage only ever names a valid manifest digest"
     );
 }
@@ -384,7 +442,16 @@ fn approved_startup_is_staged_only_with_a_qualified_environment_context() {
         startup: Some(&startup),
         repositories: &[],
     };
-    let files = stage_plan(image, &[], &BTreeMap::new(), resources, DeclaredSurface::Terminal).unwrap();
+    let files = stage_plan(
+        image,
+        &[],
+        &BTreeMap::new(),
+        resources,
+        DeclaredSurface::Terminal,
+        &[],
+        None,
+    )
+    .unwrap();
     let options: serde_json::Value = serde_json::from_slice(&files[0].bytes).unwrap();
     assert_eq!(options["startup"]["script"], startup.script);
     assert_eq!(options["startup"]["timeout_seconds"], 121);
@@ -397,7 +464,9 @@ fn approved_startup_is_staged_only_with_a_qualified_environment_context() {
         &[],
         &BTreeMap::new(),
         resources,
-        DeclaredSurface::Terminal
+        DeclaredSurface::Terminal,
+        &[],
+        None
     )
     .is_err());
     let invalid = capsem_config::environment::EnvironmentStartup {
@@ -413,7 +482,54 @@ fn approved_startup_is_staged_only_with_a_qualified_environment_context() {
         &[],
         &BTreeMap::new(),
         resources,
-        DeclaredSurface::Terminal
+        DeclaredSurface::Terminal,
+        &[],
+        None
     )
     .is_err());
+}
+
+/// The launcher learns where to put each share, by the share's number. The
+/// host path stays on the host.
+#[test]
+fn options_name_each_mount_by_number_without_its_host_path_and_the_start_directory() {
+    let mounts = [
+        capsem_api::HostMount {
+            source: "/srv/secret/project".into(),
+            target: "/workspace/project".into(),
+            read_only: false,
+        },
+        capsem_api::HostMount {
+            source: "/srv/secret/reference".into(),
+            target: "/opt/reference".into(),
+            read_only: true,
+        },
+    ];
+    let resources = super::super::workload_resources(2048, 2).unwrap();
+    let options = |mounts: &[capsem_api::HostMount], workdir: Option<&str>| {
+        let files = stage_plan(
+            MANIFEST,
+            &[],
+            &BTreeMap::new(),
+            resources,
+            DeclaredSurface::Terminal,
+            mounts,
+            workdir,
+        )
+        .unwrap();
+        let text = String::from_utf8(files[0].bytes.clone()).unwrap();
+        assert!(!text.contains("/srv/secret"), "{text}");
+        serde_json::from_str::<serde_json::Value>(&text).unwrap()
+    };
+    let with = options(&mounts, Some("/workspace/project"));
+    assert_eq!(
+        with["mounts"],
+        serde_json::json!([
+            {"index": 0, "target": "/workspace/project", "read_only": false},
+            {"index": 1, "target": "/opt/reference", "read_only": true},
+        ])
+    );
+    assert_eq!(with["workdir"], "/workspace/project");
+    let without = options(&[], None);
+    assert!(without.get("mounts").is_none() && without.get("workdir").is_none());
 }

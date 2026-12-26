@@ -66,6 +66,31 @@ pub fn refresh(session_dir: &std::path::Path) -> Result<bool> {
     Ok(true)
 }
 
+/// Set the mounts and the start directory of an existing stage to those of the
+/// VM's record. Without staged options nothing changes and this returns
+/// `false`: the later staging of an image writes both.
+pub fn replace_mounts(
+    session_dir: &std::path::Path,
+    mounts: &[capsem_api::HostMount],
+    workdir: Option<&str>,
+) -> Result<bool> {
+    let share = match ContainedDir::open_root(session_dir)
+        .and_then(|session| session.descend(crate::session::IMAGE_SHARE_DIR.as_ref()))
+    {
+        Ok(share) => share,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("open trusted workload controls"),
+    };
+    let Some(bytes) = read_control_file(&share, "options.json")? else {
+        return Ok(false);
+    };
+    let mut options = decode_options(&bytes)?;
+    super::stage::set_mounts(&mut options, mounts, workdir)?;
+    // Replaced, never rewritten in place: a clone may share the old inode.
+    crate::session::publish_launch_control(session_dir, "options.json", &encode_options(&options)?)?;
+    Ok(true)
+}
+
 /// Rebind a trusted saved workload to its actual new owner, preserving its
 /// approved variables and runtime configuration. A different revision requires
 /// deliberate preparation, never a metadata-only retarget.

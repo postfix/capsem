@@ -38,6 +38,7 @@ _terminal = runpy.run_path(str(Path(__file__).with_name("runtime_terminal.py")))
 Relay, relay = (_terminal[name] for name in ("Relay", "relay"))
 _workspace = runpy.run_path(str(Path(__file__).with_name("runtime_workspace.py")))
 _home = runpy.run_path(str(Path(__file__).with_name("runtime_home.py")))
+_mounts = runpy.run_path(str(Path(__file__).with_name("runtime_mounts.py")))
 _limits = runpy.run_path(str(Path(__file__).with_name("runtime_limits.py")))
 checked_id_map, shm_bytes, checked_resources = (_limits[name] for name in ("checked_id_map", "shm_bytes", "checked_resources"))
 _preparation = runpy.run_path(str(Path(__file__).with_name("runtime_preparation.py")))
@@ -47,7 +48,7 @@ RUNTIME = Path("/var/tmp/capsem-container")
 HOSTNAME = "container"
 # The VM workspace seen through the workload's id map. Outside RUNTIME, which
 # is removed recursively on exit and must never reach into the workspace.
-WORKSPACE_VIEW = Path("/var/tmp/capsem-workspace")
+WORKSPACE_VIEW = _mounts["WORKSPACE_VIEW"]
 # An image's VOLUMEs: on the VM's ext4 system overlay, so they die with an
 # ephemeral VM and persist with a named one. Outside RUNTIME for the same
 # reason as the workspace view.
@@ -497,8 +498,9 @@ def workspace_mappings(id_map, user):
     return mappings
 
 
-def idmap_workspace(id_map, target, user=None):
-    """Mount the VM workspace at `target` through the workload's id map.
+def idmap_workspace(id_map, target, user=None, source=VM_WORKSPACE):
+    """Mount the VM workspace, or a mounted share at `source`, at `target`
+    through the workload's id map.
 
     Stable VM uid 0 becomes the image user's uid, including non-root users.
     The original map remains available to backends with caller-owned metadata.
@@ -527,7 +529,7 @@ def idmap_workspace(id_map, target, user=None):
         tree = None
         try:
             tree = _syscall_check(
-                libc.syscall(OPEN_TREE, AT_FDCWD, VM_WORKSPACE.encode(), OPEN_TREE_CLONE | os.O_CLOEXEC)
+                libc.syscall(OPEN_TREE, AT_FDCWD, source.encode(), OPEN_TREE_CLONE | os.O_CLOEXEC)
             )
             attr = MountAttr(MOUNT_ATTR_IDMAP, 0, 0, userns)
             _syscall_check(
@@ -995,17 +997,20 @@ def run(stage, detached=False):
     clear_launch_markers(stage)
     try:
         options = launch_options()
+        mounts = _mounts["checked"](options)
         id_map = checked_id_map(options.get("id_map"))
         if options.get("rootfs") is None:
             bundle, image, unpacked = unpacked_root(manifest_digest(options), id_map)
         else:
             bundle, image, unpacked = roots.enter_context(published_root(options, id_map))
+        user = _workspace["workspace_user"](
+            image, options.get("workspace"), options.get("workspace_owner"), unpacked["process"]["user"]
+        )
         if options.get("workspace") is not None:
             WORKSPACE_VIEW.mkdir(mode=0o700, exist_ok=True)
-            user = _workspace["workspace_user"](
-                image, options.get("workspace"), options.get("workspace_owner"), unpacked["process"]["user"]
-            )
             idmap_workspace(id_map, WORKSPACE_VIEW, user)
+        # Unmounted by `roots`, before RUNTIME is deleted.
+        roots.enter_context(_mounts["attached"](mounts, id_map, user, idmap_workspace))
         config_path = bundle / "config.json"
         mount_layer(bundle / "rootfs")
         config = configure(unpacked, image, options, detached=detached)
@@ -1025,6 +1030,8 @@ def run(stage, detached=False):
         if _workspace["enabled"](image, options.get("workspace")):
             workspace_mappings(id_map, user)  # Reject identities outside the existing map.
             _workspace["import_scratch"](WORKSPACE_VIEW / "capsem", WORKSPACE_VIEW, LAYER, owner, id_map=id_map)
+        _mounts["bind"](config, mounts, image)
+        _mounts["start_directory"](config, options)
         config_path.write_text(json.dumps(config))
         (RUNTIME / "resolv.conf").write_text(resolv_conf())
         (RUNTIME / "hosts").write_text(hosts_file())
@@ -1058,6 +1065,13 @@ def run(stage, detached=False):
             Console(master, listener, replay_limit=REPLAY_LIMIT, **console_options).serve()
         code = process.wait()
         return code
+    except _mounts["MountError"] as error:
+        # The service shows a `startup ` message; without this the workload
+        # would only be reported as not started.
+        reason = "".join(c if c.isprintable() else " " for c in f"{error.target}: {error.reason}")
+        with contextlib.suppress(OSError):
+            (stage / FAILED).write_text(f"startup mount {reason}\n")
+        raise
     finally:
         # The merged overlay releases its lower before the published-root
         # context releases the EROFS mount, descriptor and image share.

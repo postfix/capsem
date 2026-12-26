@@ -717,3 +717,110 @@ async fn a_created_and_a_resumed_vm_process_gets_its_folders() {
         }
     }
 }
+
+fn controls(fixture: &Fixture, name: &str) -> std::path::PathBuf {
+    capsem_core::session::image_share_path(&entry(fixture, name).session_dir).join("options.json")
+}
+
+/// The copy has only its own mounts; the source's controls are not reached.
+#[tokio::test]
+async fn a_vm_created_from_another_stages_only_its_own_mounts() {
+    let (_guards, fixture) = vms().await;
+    let old = one_mount(&fixture);
+    let id = create(
+        &fixture,
+        "source",
+        Create {
+            workdir: Some("/workspace/project".into()),
+            ..Create::mounting(&old)
+        },
+    )
+    .await
+    .unwrap();
+    stop(&fixture, &id).await;
+    resumable(&fixture, "source");
+    let source = entry(&fixture, "source").session_dir;
+    let original = br#"{"env":{},"mounts":[{"index":0,"target":"/workspace/project","read_only":false}],"workdir":"/workspace/project"}"#;
+    capsem_core::session::publish_launch_control(&source, "options.json", original).unwrap();
+
+    let new = [mount(&fixture.folder("reference"), "/opt/reference", true)];
+    create(
+        &fixture,
+        "copy",
+        Create {
+            from: Some(("source", false)),
+            ..Create::mounting(&new)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(entry(&fixture, "copy").workdir, None);
+    let options: Value = serde_json::from_slice(&std::fs::read(controls(&fixture, "copy")).unwrap()).unwrap();
+    assert_eq!(
+        options,
+        json!({"env": {}, "mounts": [{"index": 0, "target": "/opt/reference", "read_only": true}]})
+    );
+    assert_eq!(std::fs::read(controls(&fixture, "source")).unwrap(), original);
+}
+
+/// A source without an image has no controls to rewrite. The new image, staged
+/// later, takes the mounts from the running VM.
+#[tokio::test]
+async fn a_new_image_over_a_source_without_one_records_the_new_mount_and_writes_no_controls() {
+    let (_guards, fixture) = vms().await;
+    let id = create(&fixture, "plain", Create::mounting(&[])).await.unwrap();
+    stop(&fixture, &id).await;
+    resumable(&fixture, "plain");
+    let new = one_mount(&fixture);
+    let copy = create(
+        &fixture,
+        "with-image",
+        Create {
+            from: Some(("plain", true)),
+            workdir: Some("/workspace/project".into()),
+            ..Create::mounting(&new)
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(fixture.state.instances.lock().unwrap()[&copy].mounts, new);
+    let saved = entry(&fixture, "with-image");
+    assert_eq!(
+        (saved.mounts, saved.workdir.as_deref()),
+        (new.to_vec(), Some("/workspace/project"))
+    );
+    assert!(!controls(&fixture, "with-image").exists());
+}
+
+#[tokio::test]
+async fn a_create_from_whose_controls_cannot_be_rewritten_leaves_nothing() {
+    let (_guards, fixture) = vms().await;
+    let id = create(&fixture, "plain", Create::mounting(&[])).await.unwrap();
+    stop(&fixture, &id).await;
+    resumable(&fixture, "plain");
+    let source = entry(&fixture, "plain").session_dir;
+    capsem_core::session::publish_launch_control(&source, "options.json", b"not json").unwrap();
+    let sessions = fixture.state.run_dir.join("persistent");
+    let before = std::fs::read_dir(&sessions).unwrap().count();
+
+    let error = create(
+        &fixture,
+        "broken",
+        Create {
+            from: Some(("plain", false)),
+            ..Create::mounting(&one_mount(&fixture))
+        },
+    )
+    .await
+    .unwrap_err();
+
+    assert!(format!("{error:#}").contains("mounts"), "{error:#}");
+    assert!(fixture
+        .state
+        .persistent_registry
+        .lock()
+        .unwrap()
+        .get("broken")
+        .is_none());
+    assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), before);
+}

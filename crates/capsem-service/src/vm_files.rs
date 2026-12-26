@@ -374,6 +374,7 @@ pub(super) async fn handle_download_file(
     Query(params): Query<FileContentQuery>,
 ) -> Result<axum::response::Response, AppError> {
     let FilePath { relative, vm_path, .. } = crate::container_setup::guest_file(&state, &id, &params).await?;
+    crate::host_mounts::refuse_transfer(&crate::host_mounts::mounts_of(&state, &id), &relative)?;
     let (parent, name) = resolve_workspace_target(&state, &id, &relative, false)?;
 
     // Open without following symlinks, read, and detect type in spawn_blocking
@@ -447,6 +448,7 @@ pub(super) async fn handle_upload_file(
         vm_path,
         container_path,
     } = crate::container_setup::guest_file(&state, &id, &params).await?;
+    crate::host_mounts::refuse_transfer(&crate::host_mounts::mounts_of(&state, &id), &relative)?;
     let (parent, name) = resolve_workspace_target(&state, &id, &relative, true)?;
 
     let mut data = body.to_vec();

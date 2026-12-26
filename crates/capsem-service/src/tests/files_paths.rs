@@ -158,3 +158,145 @@ async fn a_container_vm_resolves_paths_the_container_sees() {
     );
     ipc.await.unwrap();
 }
+
+fn host_mount(source: &str, target: &str) -> capsem_api::HostMount {
+    capsem_api::HostMount {
+        source: source.into(),
+        target: target.into(),
+        read_only: false,
+    }
+}
+
+/// A container VM with a mount at each form of target, and a file left in the
+/// folder below the first one.
+fn mounted_vm(state: &Arc<ServiceState>, dir: &std::path::Path, uds_path: PathBuf) -> PathBuf {
+    setup_vm_with_workspace_and_uds(state, dir, "mounted-vm", uds_path);
+    std::fs::write(
+        dir.join("session/container.json"),
+        br#"{"image":"docker.io/library/redis:7","digest":"sha256:00"}"#,
+    )
+    .unwrap();
+    state.instances.lock().unwrap().get_mut("mounted-vm").unwrap().mounts = vec![
+        host_mount("/h/project", "/workspace/my-app"),
+        host_mount("/h/tools", "/home/capsem/tools"),
+    ];
+    let workspace = dir.join("session/guest/workspace");
+    std::fs::create_dir_all(workspace.join("my-app")).unwrap();
+    std::fs::write(workspace.join("my-app/hidden.txt"), "hidden").unwrap();
+    std::fs::create_dir_all(workspace.join("capsem/tools")).unwrap();
+    workspace
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_transfer_at_or_below_a_mount_target_is_refused_before_anything_happens() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _state_dir) = make_test_state_with_tempdir();
+    // One allowed upload reaches the ledger; a refused transfer must not.
+    let (_ipc_dir, uds_path, ipc) = spawn_file_boundary_ipc(1).await;
+    let workspace = mounted_vm(&state, dir.path(), uds_path);
+    let app = build_service_router(state);
+
+    for (path, host) in [
+        ("/workspace/my-app/new.txt", "/h/project/new.txt"),
+        ("/workspace//my-app/hidden.txt", "/h/project/hidden.txt"),
+        ("my-app/hidden.txt", "/h/project/hidden.txt"),
+        ("./my-app/new.txt", "/h/project/new.txt"),
+        ("my-a%20pp/new.txt", "/h/project/new.txt"),
+        ("my-app/deep/er/new.txt", "/h/project/deep/er/new.txt"),
+        ("capsem/tools/run.sh", "/h/tools/run.sh"),
+    ] {
+        for method in [axum::http::Method::POST, axum::http::Method::GET] {
+            let uri = format!("/vms/mounted-vm/files/content?path={path}");
+            let response = app
+                .clone()
+                .operator_request(request(method.clone(), &uri, "lost"))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{method} {path}");
+            let body = json(response).await;
+            assert!(body["error"].as_str().unwrap().contains(host), "{path}: {body}");
+        }
+    }
+    for path in ["my-app", "/workspace/my-app/", "my-app/deep", "capsem/tools"] {
+        let uri = format!("/vms/mounted-vm/files/list?path={path}");
+        let response = app
+            .clone()
+            .operator_request(request(axum::http::Method::GET, &uri, ""))
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::CONFLICT, "list {path}");
+    }
+    assert!(!workspace.join("my-app/new.txt").exists());
+    assert!(!workspace.join("my-app/deep").exists());
+    assert!(!workspace.join("capsem/tools/run.sh").exists());
+
+    let neighbor = app
+        .operator_request(request(
+            axum::http::Method::POST,
+            "/vms/mounted-vm/files/content?path=/workspace/my-app-two/new.txt",
+            "kept",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(neighbor.status(), StatusCode::OK);
+    assert_eq!(
+        std::fs::read_to_string(workspace.join("my-app-two/new.txt")).unwrap(),
+        "kept"
+    );
+    ipc.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listing_marks_a_mount_point_and_shows_nothing_below_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _state_dir) = make_test_state_with_tempdir();
+    mounted_vm(&state, dir.path(), dir.path().join("process.sock"));
+    let app = build_service_router(state);
+
+    let response = app
+        .operator_request(request(
+            axum::http::Method::GET,
+            "/vms/mounted-vm/files/list?depth=4",
+            "",
+        ))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = json(response).await;
+    let entry = |entries: &serde_json::Value, name: &str| {
+        entries
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["name"] == name)
+            .cloned()
+            .unwrap()
+    };
+    let project = entry(&body["entries"], "my-app");
+    assert_eq!(project["mount"], true, "{body}");
+    assert!(project.get("children").is_none(), "{body}");
+    let home = entry(&body["entries"], "capsem");
+    assert!(home.get("mount").is_none(), "{body}");
+    assert_eq!(entry(&home["children"], "tools")["mount"], true, "{body}");
+}
+
+/// A stopped VM's workspace stays readable, and its record names the mounts.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_vm_refuses_the_same_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let (state, _state_dir) = make_test_state_with_tempdir();
+    let session = dir.path().join("session");
+    std::fs::create_dir_all(session.join("guest/workspace/my-app")).unwrap();
+    let mut entry = crate::tests::test_persistent_entry("stopped-mounts", session);
+    entry.mounts = vec![host_mount("/h/project", "/workspace/my-app")];
+    let id = crate::persistent_entry_vm_id(&entry);
+    state.persistent_registry.lock().unwrap().register(entry).unwrap();
+    let app = build_service_router(state);
+
+    let uri = format!("/vms/{id}/files/list?path=my-app");
+    let response = app
+        .operator_request(request(axum::http::Method::GET, &uri, ""))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+}

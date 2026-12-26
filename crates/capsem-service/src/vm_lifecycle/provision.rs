@@ -225,6 +225,15 @@ impl ServiceState {
             }
             _ => workdir,
         };
+        if source_entry.is_some() {
+            // Copied controls name the source's mounts until they are replaced.
+            if let Err(error) =
+                capsem_core::container::workspace_owner::replace_mounts(&session_dir, &mounts, workdir.as_deref())
+            {
+                let _ = std::fs::remove_dir_all(&session_dir);
+                return Err(error.context("replace the source's mounts"));
+            }
+        }
 
         let crate::environment_launch::EnvironmentLaunch {
             policy: active_policy,

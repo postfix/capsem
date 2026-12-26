@@ -57,6 +57,11 @@ async fn recompose(behavior: &'static str) {
         let mut binding = EnvironmentBinding::starting(reference(3), "acknowledged".into());
         binding.acknowledged = true;
         instance.environment = Some(binding);
+        instance.mounts = vec![capsem_api::HostMount {
+            source: "/h/project".into(),
+            target: "/workspace/project".into(),
+            read_only: true,
+        }];
         let generation = instance.generation;
         drop(instances);
         generation
@@ -83,6 +88,8 @@ async fn recompose(behavior: &'static str) {
         &std::collections::BTreeMap::from([("OLD_ONLY".into(), "forbidden".into())]),
         workload_resources(2048, 2).unwrap(),
         stage::DeclaredSurface::Terminal,
+        &[],
+        None,
     )
     .unwrap()
     {
@@ -157,5 +164,9 @@ async fn recompose(behavior: &'static str) {
     );
     assert_eq!(options["args"], serde_json::json!([]));
     assert_eq!(options["manifest"], digest);
+    assert_eq!(
+        options["mounts"],
+        serde_json::json!([{"index": 0, "target": "/workspace/project", "read_only": true}])
+    );
     assert!(!state.run_dir.join("container-pulls").join("blobs").exists());
 }

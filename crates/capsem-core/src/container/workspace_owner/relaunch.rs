@@ -15,8 +15,12 @@ struct Rootfs {
 
 /// The caller has admitted this immutable image and selected this historical
 /// revision for the original new owner. Only image metadata is carried; args,
-/// variables, startup, repositories and resource controls use fresh inputs.
+/// variables, startup, repositories and resource controls use fresh inputs,
+/// and `mounts` come from the VM's record. A saved environment has no start
+/// directory of its own, so the one [`super::replace_mounts`] wrote from that
+/// record is carried.
 /// Nothing is published here: the service applies its ordinary import policy.
+#[allow(clippy::too_many_arguments)]
 pub fn plan_environment(
     session: &Path,
     manifest: &str,
@@ -25,6 +29,7 @@ pub fn plan_environment(
     startup: Option<&capsem_config::environment::EnvironmentStartup>,
     repositories: &[capsem_config::environment::EnvironmentRepository],
     resources: WorkloadResources,
+    mounts: &[capsem_api::HostMount],
 ) -> Result<Vec<stage::StagedFile>> {
     context.validate()?;
     capsem_assets::oci::Digest::parse(manifest)?;
@@ -76,6 +81,8 @@ pub fn plan_environment(
         variables,
         resources,
         surface,
+        mounts,
+        options["workdir"].as_str(),
     )?;
     if let Some(root) = rootfs {
         let name = root

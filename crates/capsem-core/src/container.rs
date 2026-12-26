@@ -123,6 +123,10 @@ pub const LAUNCHER_FILES: &[(&str, &[u8])] = &[
         "runtime_home.py",
         include_bytes!("../../../guest/artifacts/container/runtime_home.py"),
     ),
+    (
+        "runtime_mounts.py",
+        include_bytes!("../../../guest/artifacts/container/runtime_mounts.py"),
+    ),
     ("launch.py", LAUNCHER),
 ];
 /// The launcher's runtime markers in the VM workspace. Trusted options,

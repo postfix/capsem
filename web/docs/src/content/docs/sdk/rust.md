@@ -6896,9 +6896,12 @@ pub struct FileListEntry {
     pub label: Option<String>,
     pub is_text: Option<bool>,
     pub children: Option<Vec<FileListEntry>>,
+    pub mount: bool,
 }
 
 // A single entry in a workspace file listing.
+
+// A mounted host folder covers this directory. Its contents are not listed.
 ```
 
 ## capsem_api::FileListResponse

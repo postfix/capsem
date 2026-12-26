@@ -123,6 +123,28 @@ async fn fork_owned(
             capsem_service::app_error_logged!(error, StatusCode::INTERNAL_SERVER_ERROR, "fork: clone failed: {e}")
         })?;
 
+    // A fork gets no mounts, so no start directory inside one either. Its
+    // copied controls say so before the VM is registered.
+    let workdir = capsem_api::carried_workdir(workdir.as_deref(), &mounts, &[]);
+    let (session, carried) = (new_session_dir.clone(), workdir.clone());
+    state
+        .off_worker(move |_| {
+            capsem_core::container::workspace_owner::replace_mounts(&session, &[], carried.as_deref()).map_err(
+                |error| {
+                    let _ = std::fs::remove_dir_all(&session);
+                    format!("{error:#}")
+                },
+            )
+        })
+        .await?
+        .map_err(|error| {
+            capsem_service::app_error_logged!(
+                error,
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "fork: remove mounts from the copy: {error}"
+            )
+        })?;
+
     // Register as persistent VM; the registry saves to disk, so off the worker.
     let entry = PersistentVmEntry {
         environment,
@@ -149,9 +171,8 @@ async fn fork_owned(
         checkpoint_path: None,
         env: None,
         labels,
-        // A fork gets no mounts, so no start directory inside one either.
         mounts: Vec::new(),
-        workdir: capsem_api::carried_workdir(workdir.as_deref(), &mounts, &[]),
+        workdir,
     };
     let publication = state
         .off_worker(move |state| state.persistent_registry.lock().unwrap().register(entry))

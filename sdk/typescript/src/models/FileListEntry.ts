@@ -7,6 +7,7 @@ export interface FileListEntry {
   "is_text"?: boolean | null;
   "label"?: string | null;
   "mime"?: string | null;
+  "mount"?: boolean;
   "mtime": number;
   "name": string;
   "path": string;

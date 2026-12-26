@@ -93,13 +93,13 @@ pub(crate) async fn prepare_image(state: &Arc<ServiceState>, id: &str, attach: b
             .off_worker(move |state| {
                 owner.validate(&state, false)?;
                 let session = crate::resolve_session_dir(&state, owner.id()).map_err(crate::AppError::into_message)?;
-                let (ram_mb, cpus) = {
+                let (ram_mb, cpus, mounts) = {
                     let instances = state.instances.lock().unwrap();
                     let instance = instances
                         .get(owner.id())
                         .filter(|instance| instance.generation == owner.generation())
                         .ok_or("environment preparation owner changed")?;
-                    let resources = (instance.ram_mb, instance.cpus);
+                    let resources = (instance.ram_mb, instance.cpus, instance.mounts.clone());
                     drop(instances);
                     resources
                 };
@@ -113,6 +113,7 @@ pub(crate) async fn prepare_image(state: &Arc<ServiceState>, id: &str, attach: b
                     startup.as_ref(),
                     &repositories,
                     resources,
+                    &mounts,
                 )
                 .map_err(|error| format!("prepare trusted environment launch: {error:#}"))?;
                 owner.validate(&state, false)?;

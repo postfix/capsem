@@ -44,6 +44,8 @@ fn fixture() -> (tempfile::TempDir, String, String, String) {
         &BTreeMap::from([("OLD_ONLY".into(), "old".into())]),
         workload_resources(2048, 2).unwrap(),
         stage::DeclaredSurface::Terminal,
+        &[],
+        None,
     )
     .unwrap();
     for file in plan {
@@ -71,6 +73,7 @@ fn a_new_revision_builds_fresh_controls_and_verifies_carried_bytes_without_publi
         Some(&startup),
         &[],
         resources,
+        &[],
     )
     .unwrap();
     assert_eq!(
@@ -103,7 +106,8 @@ fn same_owner_is_unchanged_and_a_new_owner_can_remove_old_startup_and_variables(
         &BTreeMap::new(),
         None,
         &[],
-        workload_resources(2048, 2).unwrap()
+        workload_resources(2048, 2).unwrap(),
+        &[]
     )
     .unwrap()
     .is_empty());
@@ -115,6 +119,7 @@ fn same_owner_is_unchanged_and_a_new_owner_can_remove_old_startup_and_variables(
         None,
         &[],
         workload_resources(2048, 2).unwrap(),
+        &[],
     )
     .unwrap();
     let options: serde_json::Value = serde_json::from_slice(&plan[0].bytes).unwrap();
@@ -152,11 +157,42 @@ fn corrupt_carried_metadata_rootfs_or_selection_never_changes_old_controls() {
                 &BTreeMap::new(),
                 None,
                 &[],
-                workload_resources(2048, 2).unwrap()
+                workload_resources(2048, 2).unwrap(),
+                &[]
             )
             .is_err(),
             "{kind}"
         );
         assert_eq!(std::fs::read(share.join("options.json")).unwrap(), original, "{kind}");
     }
+}
+
+/// The rebuilt controls take the mounts from the VM's record. A start
+/// directory that a clone's record carried stays with them.
+#[test]
+fn rebuilt_controls_carry_the_record_mounts_and_the_start_directory() {
+    let (directory, digest, _, _) = fixture();
+    crate::container::workspace_owner::replace_mounts(directory.path(), &[], Some("/opt/start")).unwrap();
+    let mounts = [capsem_api::HostMount {
+        source: "/srv/project".into(),
+        target: "/workspace/project".into(),
+        read_only: true,
+    }];
+    let plan = plan_environment(
+        directory.path(),
+        &digest,
+        &context(5),
+        &BTreeMap::new(),
+        None,
+        &[],
+        workload_resources(2048, 2).unwrap(),
+        &mounts,
+    )
+    .unwrap();
+    let options: serde_json::Value = serde_json::from_slice(&plan[0].bytes).unwrap();
+    assert_eq!(
+        options["mounts"],
+        serde_json::json!([{"index": 0, "target": "/workspace/project", "read_only": true}])
+    );
+    assert_eq!(options["workdir"], "/opt/start");
 }

@@ -1,19 +1,26 @@
-"""Host folders shared with a VM, seen from the guest and from the host.
+"""Host folders shared with a VM, seen from the workload, the guest and the host.
 
-The launcher does not place mounts in the workload yet, so the guest's root
-mounts each share by its tag. A writable share takes every ordinary change, a
-read-only share takes none, and a mode change reaches only the folder of the
-share it was made in.
+The workload sees each folder at its target and starts in the requested folder,
+also after a stop and resume; a fork or a copy does not take the folders along.
+From the guest's root, which can mount each share by its tag, a writable share
+takes every ordinary change, a read-only share takes none, and a mode change
+reaches only the folder of the share it was made in.
 """
 
+import contextlib
+import hashlib
+import json
+import os
 import shutil
+import time
+from pathlib import Path
 
 import pytest
 from helpers.constants import DEFAULT_CPUS, DEFAULT_RAM_MB
 from helpers.service import make_capsem_tmp_dir
 
 from tests.fixtures.oci.registry import grant_image, registry
-from tests.ironbank.kingslanding.test_run import service
+from tests.ironbank.kingslanding.test_run import service, wait_for
 from tests.ironbank.kingslanding.test_workload_exec import run
 
 __all__ = ["service"]
@@ -147,6 +154,7 @@ def test_a_guest_changes_a_writable_share_and_nothing_in_a_read_only_one(service
             assert (read_only / "from-host.txt").read_text() == "host read only\n"
 
             # A moved folder refuses the resume; putting it back allows it.
+            flush(client, vm)
             assert "error" not in client.post(f"/vms/{vm}/stop", {}, timeout=60)
             aside = first.with_name("aside")
             first.rename(aside)
@@ -157,3 +165,243 @@ def test_a_guest_changes_a_writable_share_and_nothing_in_a_read_only_one(service
             assert run(client, vm, mounted("cat 0/made/renamed.txt"), target="vm") == "guest\n"
         finally:
             client.delete(f"/vms/{vm}/delete")
+
+
+#: The pinned image's own configuration, run as a user that is not root.
+IMAGE_CONFIG = {
+    **json.loads((Path(__file__).parents[2] / "fixtures/oci/redis-config.json").read_text()),
+    "User": "1000:1000",
+}
+
+
+def flush(client, vm):
+    """Write the guest's disks before a stop. A stop soon after the first boot
+    can otherwise lose the image the launcher has just unpacked, with or
+    without mounts."""
+    run(client, vm, "sync", target="vm")
+
+
+def checksum(folder):
+    """Every name, mode and content below `folder`."""
+    found = []
+    for path in sorted(folder.rglob("*")):
+        content = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() and not path.is_symlink() else ""
+        found.append((str(path.relative_to(folder)), path.lstat().st_mode, content))
+    return found
+
+
+def settled(client, vm):
+    """The workload's state once it is running, or has stopped trying."""
+    status = {}
+
+    def done():
+        status.update(client.get(f"/vms/{vm}/container"))
+        return status.get("state") in ("running", "failed", "exited")
+
+    wait_for(done, f"container of {vm}", timeout=180)
+    return status
+
+
+def running(client, vm):
+    status = settled(client, vm)
+    assert status["state"] == "running", status
+
+
+class Vms:
+    """VMs from one image, all deleted when the test ends."""
+
+    def __init__(self, service, reference, certificate):
+        self.client, self.reference, self.certificate = service.client(), reference, certificate
+        self.made = []
+
+    def keep(self, response):
+        assert "id" in response, response
+        self.made.append(response["id"])
+        return response["id"]
+
+    def create(self, name, mounts=(), **request):
+        return self.keep(self.request(name, mounts, **request))
+
+    def request(self, name, mounts=(), **request):
+        image = {
+            "image": self.reference,
+            "env": {},
+            "registry": {"ca_pem": self.certificate},
+        }
+        if workdir := request.pop("workdir", None):
+            image["workdir"] = workdir
+        body = {"name": name, "ram_mb": DEFAULT_RAM_MB, "cpus": DEFAULT_CPUS, "persistent": True,
+                "mounts": list(mounts), **request}
+        if "from" not in body:
+            body["container"] = image
+        return self.client.post("/vms/create", body, timeout=240)
+
+    def stop(self, vm):
+        flush(self.client, vm)
+        assert "error" not in self.client.post(f"/vms/{vm}/stop", {}, timeout=60)
+
+    def resume(self, vm):
+        return self.client.post(f"/vms/{vm}/resume", {}, timeout=120)
+
+    def delete(self, vm):
+        self.client.delete(f"/vms/{vm}/delete")
+        self.made.remove(vm)
+
+    def refused(self, name, mounts, target, **request):
+        """A create whose workload must not start, for the reason given."""
+        response = self.request(name, mounts, **request)
+        assert f"startup mount {target}: " in response.get("error", ""), response
+        for row in self.client.get("/vms/list")["sandboxes"]:
+            if row.get("name") == name:
+                self.client.delete(f"/vms/{row['id']}/delete")
+
+
+@contextlib.contextmanager
+def vms(service, tmp_path):
+    with registry(tmp_path, image_config=IMAGE_CONFIG) as (reference, certificate, _):
+        grant_image(service.home_dir, reference)
+        made = Vms(service, reference, certificate.read_text())
+        try:
+            yield made
+        finally:
+            for vm in list(made.made):
+                with contextlib.suppress(Exception):
+                    made.delete(vm)
+
+
+def mount(source, target, read_only=False):
+    return {"source": str(source), "target": target, "read_only": read_only}
+
+
+def within(seconds, read, expected):
+    deadline = time.monotonic() + seconds
+    while (seen := read()) != expected and time.monotonic() < deadline:
+        time.sleep(0.2)
+    assert seen == expected
+
+
+def test_the_workload_sees_each_mount_and_starts_in_the_workdir(service, folders, tmp_path):
+    first, second, read_only = folders
+    with vms(service, tmp_path) as made:
+        client = made.client
+        vm = made.create(
+            "workload-mounts",
+            [
+                mount(first, "/workspace/first"),
+                mount(second, "/home/second"),
+                mount(read_only, "/opt/reference", read_only=True),
+            ],
+            workdir="/workspace/first",
+        )
+        running(client, vm)
+        started = run(client, vm, "pwd; id -u; stat -c %u . from-host.txt")
+        assert started == "/workspace/first\n1000\n1000\n1000\n", started
+        seen = run(client, vm, "cat /home/first/from-host.txt /workspace/second/from-host.txt "
+                               "/home/second/from-host.txt /opt/reference/from-host.txt")
+        assert seen == "host first\nhost second\nhost second\nhost read only\n"
+
+        run(client, vm, "set -e; mkdir made; echo workload > made/new; mv made/new made/kept; "
+                        "printf '#!/bin/sh\\necho ran\\n' > tool; chmod 4755 tool; test \"$(./tool)\" = ran; "
+                        "echo more >> /home/second/from-host.txt; rm -r /home/first/made; mkdir made; "
+                        "echo again > made/kept")
+        assert (first / "made/kept").read_text() == "again\n"
+        assert (first / "made/kept").stat().st_uid == os.getuid()
+        assert mode(first / "tool") == 0o755, "no set-user-ID bit reaches the host"
+        assert (second / "from-host.txt").read_text() == "host second\nmore\n"
+
+        # Same size, then another file renamed over the old one.
+        (first / "from-host.txt").write_text("HOST FIRST\n")
+        within(5, lambda: run(client, vm, "cat from-host.txt"), "HOST FIRST\n")
+        (first / "next").write_text("renamed over it\n")
+        (first / "next").rename(first / "from-host.txt")
+        within(5, lambda: run(client, vm, "cat from-host.txt"), "renamed over it\n")
+
+        refused = run(client, vm, "(echo x > /opt/reference/planted) 2>/dev/null || echo REFUSED")
+        assert refused == "REFUSED\n"
+        assert [path.name for path in read_only.iterdir()] == ["from-host.txt"]
+
+        for path in ("/workspace/first/from-host.txt", "/workspace/first/new"):
+            refusal = client.post(f"/vms/{vm}/files/content?path={path}", {})
+            assert str(first) in refusal.get("error", ""), refusal
+        assert not (first / "new").exists()
+        listing = client.get(f"/vms/{vm}/files/list?depth=3")["entries"]
+        point = next(entry for entry in listing if entry["name"] == "first")
+        assert point["mount"] is True and "children" not in point, point
+
+        kept = [checksum(folder) for folder in folders]
+        made.stop(vm)
+        assert "error" not in made.resume(vm)
+        running(client, vm)
+        after = run(client, vm, "pwd; id -u; stat -c %u made/kept; cat made/kept /home/second/from-host.txt")
+        assert after == "/workspace/first\n1000\n1000\nagain\nhost second\nmore\n", after
+        made.delete(vm)
+        assert [checksum(folder) for folder in folders] == kept
+
+
+def test_a_fork_and_a_copy_start_without_the_sources_mounts(service, folders, tmp_path):
+    first, second, _ = folders
+    kept = [checksum(folder) for folder in folders]
+    with vms(service, tmp_path) as made:
+        client = made.client
+        source = made.create("mount-source", [mount(first, "/workspace/first")], workdir="/home/first")
+        running(client, source)
+        assert run(client, source, "pwd") == "/home/first\n"
+        # A second VM on the same folder.
+        other = made.create("mount-neighbor", [mount(first, "/workspace/first")])
+        running(client, other)
+        assert run(client, other, "cat /workspace/first/from-host.txt") == "host first\n"
+        made.delete(other)
+        assert run(client, source, "cat from-host.txt") == "host first\n"
+        made.stop(source)
+
+        fork = made.keep(client.post(f"/vms/{source}/fork", {"name": "mount-fork"}, timeout=240))
+        assert "error" not in made.resume(fork)
+        running(client, fork)
+        # The image's own start directory, and only the empty mount point.
+        assert run(client, fork, "pwd; ls -A /workspace/first") == "/data\n"
+
+        copy = made.create("mount-copy", [mount(second, "/workspace/second")], **{"from": "mount-source"})
+        running(client, copy)
+        seen = run(client, copy, "pwd; ls -A /workspace/first; cat /home/second/from-host.txt")
+        assert seen == "/data\nhost second\n", seen
+        for vm in (fork, copy, source):
+            made.delete(vm)
+    assert [checksum(folder) for folder in folders] == kept
+
+
+def test_a_mount_or_start_directory_that_cannot_be_used_stops_the_workload(service, folders, tmp_path):
+    first, second, _ = folders
+    with vms(service, tmp_path) as made:
+        client = made.client
+        for number, (target, workdir, named) in enumerate(
+            [
+                ("/workspace/first", "/workspace/first/missing", "/workspace/first/missing"),
+                ("/home/app", None, "/home/app"),
+                ("/data", None, "/data"),
+                ("/var/run/x", None, "/var/run/x"),
+            ]
+        ):
+            kept = checksum(first)
+            request = {"workdir": workdir} if workdir else {}
+            made.refused(f"refused-{number}", [mount(first, target)], named, **request)
+            assert checksum(first) == kept
+
+        # The agent leaves a link where the parent of the target was.
+        vm = made.create("linked-parent", [mount(second, "/workspace/nested/project")])
+        running(client, vm)
+        run(client, vm, "cd /workspace && mv nested aside && ln -s aside nested")
+        kept = checksum(second)
+        made.stop(vm)
+        refusal = made.resume(vm)
+        assert "startup mount /workspace/nested/project: " in refusal.get("error", ""), refusal
+
+        # The folder itself becomes a link to another one: no start at all.
+        made.stop(vm)
+        aside = second.with_name("moved aside")
+        second.rename(aside)
+        second.symlink_to(first)
+        refusal = made.resume(vm)
+        assert str(second) in refusal.get("error", ""), refusal
+        second.unlink()
+        aside.rename(second)
+        assert checksum(second) == kept

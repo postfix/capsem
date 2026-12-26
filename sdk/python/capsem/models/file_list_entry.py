@@ -11,10 +11,12 @@ from .model_base import Model
 
 
 class FileListEntry(Model):
+    nonnullable_optional = frozenset(['mount'])
     children: list[FileListEntry] | None = None
     is_text: StrictBool | None = None
     label: StrictStr | None = None
     mime: StrictStr | None = None
+    mount: StrictBool | None = None
     mtime: Annotated[StrictInt, Field(ge=0)]
     name: StrictStr
     path: StrictStr

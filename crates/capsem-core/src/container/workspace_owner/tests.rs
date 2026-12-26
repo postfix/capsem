@@ -197,3 +197,72 @@ fn oversized_options_are_refused() {
     let error = refresh(&session).unwrap_err().to_string();
     assert!(error.contains("control-file limit"), "{error}");
 }
+
+fn mount(target: &str, read_only: bool) -> capsem_api::HostMount {
+    capsem_api::HostMount {
+        source: "/srv/host-only".into(),
+        target: target.into(),
+        read_only,
+    }
+}
+
+fn options_of(session: &std::path::Path) -> serde_json::Value {
+    let path = crate::session::image_share_path(session).join("options.json");
+    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn replacing_mounts_rewrites_only_the_two_fields_and_never_another_session() {
+    let root = tempfile::tempdir().unwrap();
+    let (source, copy) = (root.path().join("source"), root.path().join("copy"));
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::create_dir_all(&copy).unwrap();
+    let original = br#"{"manifest":"m","env":{"KEEP":"yes"},"mounts":[{"index":0,"target":"/workspace/old","read_only":false}],"workdir":"/workspace/old"}"#;
+    crate::session::publish_launch_control(&source, "options.json", original).unwrap();
+    // A clone can hold the source's own inode; rewriting it must not reach back.
+    let share = crate::session::prepare_image_share(&copy).unwrap();
+    std::fs::hard_link(
+        crate::session::image_share_path(&source).join("options.json"),
+        share.join("options.json"),
+    )
+    .unwrap();
+
+    assert!(replace_mounts(&copy, &[mount("/opt/new", true)], Some("/opt/new/src")).unwrap());
+    assert_eq!(
+        options_of(&copy),
+        serde_json::json!({
+            "manifest": "m",
+            "env": {"KEEP": "yes"},
+            "mounts": [{"index": 0, "target": "/opt/new", "read_only": true}],
+            "workdir": "/opt/new/src",
+        })
+    );
+    assert!(replace_mounts(&copy, &[], None).unwrap());
+    assert_eq!(
+        options_of(&copy),
+        serde_json::json!({"manifest": "m", "env": {"KEEP": "yes"}})
+    );
+    assert_eq!(
+        std::fs::read(crate::session::image_share_path(&source).join("options.json")).unwrap(),
+        original
+    );
+}
+
+#[test]
+fn replacing_mounts_without_staged_options_changes_nothing_and_refuses_a_link() {
+    let root = tempfile::tempdir().unwrap();
+    let session = root.path().join("session");
+    std::fs::create_dir_all(&session).unwrap();
+    let mounts = [mount("/workspace/project", false)];
+    assert!(!replace_mounts(&session, &mounts, None).unwrap());
+    assert!(!crate::session::image_share_path(&session).exists());
+    let share = crate::session::prepare_image_share(&session).unwrap();
+    assert!(!replace_mounts(&session, &mounts, None).unwrap());
+    assert_eq!(std::fs::read_dir(&share).unwrap().count(), 0);
+
+    let outside = root.path().join("outside");
+    std::fs::write(&outside, b"{}").unwrap();
+    std::os::unix::fs::symlink(&outside, share.join("options.json")).unwrap();
+    assert!(replace_mounts(&session, &mounts, None).is_err());
+    assert_eq!(std::fs::read(&outside).unwrap(), b"{}");
+}

@@ -26,6 +26,7 @@ pytestmark = pytest.mark.integration
 CONTROL_FILES = {
     "options.json", "launch.py", "runtime_limits.py", "runtime_preparation.py", "runtime_console.py", "runtime_pty.py",
     "runtime_terminal.py", "runtime_userns.py", "runtime_workspace.py", "runtime_home.py",
+    "runtime_mounts.py",
 }
 MARKERS = {"ready", "running", "failed", "exited"}
 MOUNT = "/run/image-share-probe"

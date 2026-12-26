@@ -741,3 +741,102 @@ async fn fork_publication_name_race_removes_only_its_unregistered_destination() 
     assert_eq!(std::fs::read_dir(state.run_dir.join("persistent")).unwrap().count(), 0);
     assert_eq!(owner.await.unwrap().len(), 2);
 }
+
+/// The fork starts without the source's mounts. A start directory outside them
+/// stays; one inside them goes with them. The source keeps both.
+#[tokio::test]
+async fn a_fork_drops_the_mounts_from_its_record_and_from_its_controls() {
+    for (workdir, carried) in [("/opt/start", Some("/opt/start")), ("/home/project/src", None)] {
+        let (state, dir) = make_test_state_with_tempdir();
+        install_test_runtime_assets(&state);
+        running_fork_source(&state, &dir, None);
+        let mounts = vec![capsem_api::HostMount {
+            source: "/h/project".into(),
+            target: "/workspace/project".into(),
+            read_only: false,
+        }];
+        let source = {
+            let mut instances = state.instances.lock().unwrap();
+            let instance = instances.get_mut("fork-src").unwrap();
+            instance.mounts = mounts.clone();
+            instance.workdir = Some(workdir.into());
+            let session = instance.session_dir.clone();
+            drop(instances);
+            session
+        };
+        let original = serde_json::to_vec(&serde_json::json!({
+            "env": {},
+            "mounts": [{"index": 0, "target": "/workspace/project", "read_only": false}],
+            "workdir": workdir,
+        }))
+        .unwrap();
+        capsem_core::session::publish_launch_control(&source, "options.json", &original).unwrap();
+
+        let _forked = handle_fork(
+            crate::tests::operator_actor(),
+            State(state.clone()),
+            Path("fork-src".into()),
+            Json(ForkRequest {
+                expected: None,
+                name: "unmounted".into(),
+                description: None,
+                labels: None,
+            }),
+        )
+        .await
+        .unwrap();
+
+        let entry = state
+            .persistent_registry
+            .lock()
+            .unwrap()
+            .get("unmounted")
+            .unwrap()
+            .clone();
+        assert!(entry.mounts.is_empty());
+        assert_eq!(entry.workdir.as_deref(), carried);
+        let read = |session: &StdPath| {
+            std::fs::read(capsem_core::session::image_share_path(session).join("options.json")).unwrap()
+        };
+        let mut expected = serde_json::json!({"env": {}});
+        if let Some(carried) = carried {
+            expected["workdir"] = carried.into();
+        }
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&read(&entry.session_dir)).unwrap(),
+            expected
+        );
+        assert_eq!(read(&source), original);
+    }
+}
+
+/// A copy whose controls still name the source's mounts must not exist.
+#[tokio::test]
+async fn a_fork_whose_controls_cannot_be_rewritten_leaves_nothing() {
+    let (state, dir) = make_test_state_with_tempdir();
+    install_test_runtime_assets(&state);
+    running_fork_source(&state, &dir, None);
+    let source = state.instances.lock().unwrap()["fork-src"].session_dir.clone();
+    capsem_core::session::publish_launch_control(&source, "options.json", b"not json").unwrap();
+
+    let refused = handle_fork(
+        crate::tests::operator_actor(),
+        State(state.clone()),
+        Path("fork-src".into()),
+        Json(ForkRequest {
+            expected: None,
+            name: "broken".into(),
+            description: None,
+            labels: None,
+        }),
+    )
+    .await;
+
+    assert_eq!(
+        refused.err().map(|error| error.status),
+        Some(StatusCode::INTERNAL_SERVER_ERROR)
+    );
+    assert!(state.persistent_registry.lock().unwrap().get("broken").is_none());
+    let copies = std::fs::read_dir(state.run_dir.join("persistent")).map_or(0, |entries| entries.count());
+    assert_eq!(copies, 0);
+}

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use capsem_api::HostMount;
 use capsem_config::environment::EnvironmentRepository;
 
 use super::LAUNCHER_FILES;
@@ -185,13 +186,16 @@ pub fn image_blobs(root: &Path, files: &[PathBuf]) -> Result<ImageBlobs> {
 /// and resources the workload gets), then the console owner and launcher.
 /// `surface` is what
 /// [`image_surface`] read from the image; `manifest` is the digest the image
-/// share holds the image under ([`image_blobs`]).
+/// share holds the image under ([`image_blobs`]). `mounts` and `workdir` are
+/// written by [`set_mounts`].
 pub fn stage_plan<'a>(
     image: impl Into<StageImage<'a>>,
     args: &[String],
     env: &BTreeMap<String, String>,
     resources: super::WorkloadResources,
     surface: DeclaredSurface,
+    mounts: &[HostMount],
+    workdir: Option<&str>,
 ) -> Result<Vec<StagedFile>> {
     let image = image.into();
     digest_hex(image.manifest)?;
@@ -210,6 +214,7 @@ pub fn stage_plan<'a>(
             super::seccomp::Surface::Xpra => "xpra",
         },
     });
+    set_mounts(&mut options, mounts, workdir)?;
     if cfg!(target_os = "linux") {
         options["workspace_owner"] = serde_json::json!("image_user");
     }
@@ -257,6 +262,29 @@ pub fn stage_plan<'a>(
         bytes: bytes.to_vec(),
     }));
     Ok(files)
+}
+
+/// The launcher's `mounts` and `workdir`, set from the VM's record. Each mount
+/// is named by the number of its share; host paths stay on the host. A field
+/// without a value is absent.
+pub(super) fn set_mounts(options: &mut serde_json::Value, mounts: &[HostMount], workdir: Option<&str>) -> Result<()> {
+    let options = options
+        .as_object_mut()
+        .context("staged workload options are not an object")?;
+    options.remove("mounts");
+    options.remove("workdir");
+    if !mounts.is_empty() {
+        let mounts = mounts
+            .iter()
+            .enumerate()
+            .map(|(index, mount)| serde_json::json!({"index": index, "target": mount.target, "read_only": mount.read_only}))
+            .collect();
+        options.insert("mounts".into(), serde_json::Value::Array(mounts));
+    }
+    if let Some(workdir) = workdir {
+        options.insert("workdir".into(), workdir.into());
+    }
+    Ok(())
 }
 
 /// The hex of a `sha256:<hex>` digest, refused unless it is one.

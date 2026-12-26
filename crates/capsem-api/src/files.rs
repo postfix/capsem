@@ -34,6 +34,9 @@ pub struct FileListEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(no_recursion)]
     pub children: Option<Vec<FileListEntry>>,
+    /// A mounted host folder covers this directory. Its contents are not listed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mount: bool,
 }
 
 /// Response for GET /vms/{id}/files/list.

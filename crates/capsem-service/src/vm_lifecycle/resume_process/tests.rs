@@ -74,6 +74,43 @@ fn incomplete_suspended_checkpoints_refuse_implicit_cold_boot() {
     }
 }
 
+/// A cold boot stages again what the record says; a VM whose image was never
+/// staged gets no controls from here.
+#[test]
+fn a_cold_boot_writes_the_record_mounts_into_existing_controls_only() {
+    let session = tempfile::tempdir().unwrap();
+    let mut entry = crate::tests::test_persistent_entry("resume-owner", session.path().to_path_buf());
+    entry.mounts = vec![capsem_api::HostMount {
+        source: "/h/project".into(),
+        target: "/workspace/project".into(),
+        read_only: true,
+    }];
+    entry.workdir = Some("/workspace/project".into());
+    let mut command = tokio::process::Command::new("capsem-process");
+    let share = capsem_core::session::image_share_path(session.path());
+
+    configure_resume_workload(&mut command, &entry).unwrap();
+    assert!(!share.join("options.json").exists());
+
+    capsem_core::session::publish_launch_control(
+        session.path(),
+        "options.json",
+        br#"{"workspace_owner":"image_user","workdir":"/stale"}"#,
+    )
+    .unwrap();
+    configure_resume_workload(&mut command, &entry).unwrap();
+    let options: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(share.join("options.json")).unwrap()).unwrap();
+    assert_eq!(
+        options,
+        serde_json::json!({
+            "workspace_owner": "image_user",
+            "mounts": [{"index": 0, "target": "/workspace/project", "read_only": true}],
+            "workdir": "/workspace/project",
+        })
+    );
+}
+
 #[test]
 fn explicitly_stopped_sessions_still_cold_boot() {
     let session = tempfile::tempdir().unwrap();

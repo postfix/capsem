@@ -19,6 +19,12 @@ pub(crate) fn configure_resume_workload(
         // Only a cold boot may upgrade the staged controller and clear the
         // previous workload markers. Warm memory still owns those bytes.
         crate::container_setup::forget_previous_run(&entry.session_dir).map_err(|error| anyhow!(error))?;
+        capsem_core::container::workspace_owner::replace_mounts(
+            &entry.session_dir,
+            &entry.mounts,
+            entry.workdir.as_deref(),
+        )
+        .context("write the VM's mounts into its workload controls")?;
         return Ok(());
     }
     let checkpoint = entry

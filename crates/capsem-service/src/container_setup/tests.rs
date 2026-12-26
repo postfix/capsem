@@ -520,10 +520,19 @@ async fn setup_stages_the_plan_through_the_import_ledger_then_launches_detached(
     let images = images();
     let catalog_reads = Arc::clone(&images.catalog_reads);
     let fx = fixture(images);
+    fx.state.instances.lock().unwrap().get_mut("box").unwrap().mounts = vec![capsem_api::HostMount {
+        source: "/h/project".into(),
+        target: "/workspace/project".into(),
+        read_only: false,
+    }];
     // Pull admission, options and controller files, then the launch exec: the
     // image's blobs go to the share, not through the workspace.
     let owner = owner_accepting_stage_and_launch(&fx.uds_path);
-    start(&fx.state, "box".into(), spec(None));
+    let request = ContainerSpec {
+        workdir: Some("/workspace/project".into()),
+        ..spec(None)
+    };
+    start(&fx.state, "box".into(), request);
 
     let status = wait_for(&fx.state, "box", |s| s.state == ContainerState::Starting).await;
     let messages = owner.await.unwrap();
@@ -606,6 +615,8 @@ async fn setup_stages_the_plan_through_the_import_ledger_then_launches_detached(
         // The fixture VM's 2048 MiB and 2 CPUs, minus the runtime's share.
         "resources": {"memory_bytes": 1664u64 * 1024 * 1024, "cpu_millis": 1750, "pids": 4096},
         "surface": "terminal",
+        "mounts": [{"index": 0, "target": "/workspace/project", "read_only": false}],
+        "workdir": "/workspace/project",
     });
     if cfg!(target_os = "linux") {
         expected_options["workspace_owner"] = json!("image_user");

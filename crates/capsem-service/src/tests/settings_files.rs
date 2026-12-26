@@ -261,6 +261,7 @@ fn list_dir_returns_correct_structure() {
         "",
         1,
         2,
+        &[],
     );
 
     // Should have src/ dir and README.md file
@@ -291,6 +292,7 @@ fn list_dir_respects_depth_limit() {
         "",
         1,
         1,
+        &[],
     );
     let a = entries.iter().find(|e| e.name == "a").unwrap();
     assert!(a.children.is_none());
@@ -312,6 +314,7 @@ fn list_dir_shows_hidden_entries_and_a_user_system_folder() {
         "",
         1,
         1,
+        &[],
     );
     assert_eq!(entries.len(), 3);
     assert!(entries.iter().any(|e| e.name == ".hidden"));
@@ -333,6 +336,7 @@ fn list_dir_sorts_dirs_first_then_alphabetical() {
         "",
         1,
         1,
+        &[],
     );
     // Dirs first (alpha, beta), then files (apple.txt, zebra.txt)
     assert_eq!(entries[0].name, "alpha");

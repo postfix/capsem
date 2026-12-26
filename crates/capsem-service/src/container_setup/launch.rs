@@ -246,12 +246,12 @@ pub(super) async fn run(
     }
 
     let attach = spec.attach;
-    let (ram_mb, cpus) = state
+    let (ram_mb, cpus, mounts) = state
         .instances
         .lock()
         .unwrap()
         .get(id)
-        .map(|vm| (vm.ram_mb, vm.cpus))
+        .map(|vm| (vm.ram_mb, vm.cpus, vm.mounts.clone()))
         .ok_or_else(|| format!("VM {id} stopped before its container was staged"))?;
     let resources = capsem_core::container::workload_resources(ram_mb, cpus).map_err(|e| format!("{e:#}"))?;
     let (manifest, rootfs) = share_image(state, id, generation, &image, rootfs).await?;
@@ -281,8 +281,16 @@ pub(super) async fn run(
             .as_ref()
             .map_or(&[], |selected| selected.repositories.as_slice()),
     };
-    let plan = stage::stage_plan(staged_image, &spec.args, &spec.env, resources, declared)
-        .map_err(|e| format!("plan stage: {e:#}"))?;
+    let plan = stage::stage_plan(
+        staged_image,
+        &spec.args,
+        &spec.env,
+        resources,
+        declared,
+        &mounts,
+        spec.workdir.as_deref(),
+    )
+    .map_err(|e| format!("plan stage: {e:#}"))?;
     for file in plan {
         if !state.containers.advance(id, generation, |_| {}) {
             return Ok(());
