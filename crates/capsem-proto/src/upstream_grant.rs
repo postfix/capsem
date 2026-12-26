@@ -17,11 +17,11 @@ mod guest_metadata;
 mod request;
 pub use request::{decode_upstream_grant_request, encode_upstream_grant_request};
 
-pub use guest_metadata::GuestFileTime;
 use guest_metadata::{
-    get_guest_times, get_path, put_guest_times, put_path, require_empty_path, require_empty_time_fields,
-    validate_guest_share_path,
+    get_guest_times, get_path, get_share, put_guest_times, put_path, put_share, require_empty_path,
+    require_empty_share, require_empty_time_fields, validate_guest_share_path,
 };
+pub use guest_metadata::{GuestFileTime, MAX_GUEST_SHARE_NUMBER};
 #[cfg(test)]
 use guest_metadata::{ATIME_SECONDS_RANGE, PATH_RANGE, TIME_FLAGS_OFFSET};
 
@@ -37,7 +37,7 @@ pub const MAX_UPSTREAM_HOST_BYTES: usize = 253;
 pub const MAX_GUEST_SHARE_PATH_BYTES: usize = 4096;
 
 const MAGIC: [u8; 2] = *b"UG";
-const VERSION: u8 = 10;
+const VERSION: u8 = 11;
 const MAGIC_RANGE: std::ops::Range<usize> = 0..2;
 const VERSION_OFFSET: usize = 2;
 const KIND_OFFSET: usize = 3;
@@ -50,6 +50,8 @@ const NAME_RANGE: std::ops::Range<usize> = 25..25 + MAX_UPSTREAM_HOST_BYTES;
 const POLICY_DIGEST_BYTES: usize = 71;
 const POLICY_DIGEST_RANGE: std::ops::Range<usize> = NAME_RANGE.end..NAME_RANGE.end + POLICY_DIGEST_BYTES;
 use guest_metadata::RESERVED_RANGE;
+#[cfg(test)]
+use guest_metadata::SHARE_OFFSET;
 
 const RESOLVE_TCP: u8 = 1;
 const CONNECT_TCP: u8 = 2;
@@ -223,12 +225,14 @@ pub enum UpstreamGrantRequest {
         request_id: u64,
         relative_path: Vec<u8>,
         mode: u16,
+        share: u8,
     },
     SetGuestTimes {
         request_id: u64,
         relative_path: Vec<u8>,
         atime: GuestFileTime,
         mtime: GuestFileTime,
+        share: u8,
     },
     OpenLedger {
         request_id: u64,

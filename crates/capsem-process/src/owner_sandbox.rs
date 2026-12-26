@@ -39,6 +39,28 @@ fn grant_owner_session_paths(
     Ok(policy)
 }
 
+/// Each mounted folder, and nothing above it.
+#[cfg(target_os = "linux")]
+fn grant_owner_mounts(
+    mut policy: capsem_foundation::unix::worker_sandbox::Policy,
+    args: &Args,
+) -> Result<capsem_foundation::unix::worker_sandbox::Policy> {
+    use capsem_foundation::unix::worker_sandbox::Access;
+
+    for (index, mount) in (0u8..).zip(&args.mounts) {
+        let access = if mount.read_only() {
+            Access::ReadOnly
+        } else {
+            Access::ReadWrite
+        };
+        policy = grant_owner_path(policy, mount.path(), access).map_err(|cause| {
+            let generation = args.spawn_generation.as_deref().unwrap_or_default();
+            crate::host_mounts::refused(generation, index, cause)
+        })?;
+    }
+    Ok(policy)
+}
+
 fn grant_owner_null(
     policy: capsem_foundation::unix::worker_sandbox::Policy,
 ) -> Result<capsem_foundation::unix::worker_sandbox::Policy> {
@@ -58,6 +80,7 @@ pub(super) fn confine_owner(args: &Args, session_dir: &Path) -> Result<()> {
 
     let mut policy = Policy::new(Role::VmOwner);
     policy = grant_owner_session_paths(policy, session_dir)?;
+    policy = grant_owner_mounts(policy, args)?;
     policy = grant_owner_path(policy, &args.assets_dir, Access::ReadOnly)?;
     policy = grant_owner_path(policy, &args.rootfs, Access::ReadOnly)?;
     for path in args.kernel.iter().chain(args.initrd.iter()) {

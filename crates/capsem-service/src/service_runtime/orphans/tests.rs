@@ -281,3 +281,13 @@ fn startup_orphan_selection_refuses_owner_still_parented_to_original_service() {
     );
     assert!(survived);
 }
+
+/// A process that survives SIGKILL is stuck in the kernel. The service does not
+/// start, and its error says which process and what to look at.
+#[test]
+fn a_leftover_process_that_does_not_end_is_named_with_a_possible_cause() {
+    require_exit(4242, true).unwrap();
+    let error = require_exit(4242, false).unwrap_err().to_string();
+    assert!(error.contains("process 4242"), "{error}");
+    assert!(error.contains("network folder"), "{error}");
+}

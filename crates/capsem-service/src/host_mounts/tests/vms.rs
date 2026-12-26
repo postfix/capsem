@@ -16,9 +16,23 @@ use std::path::Path;
 use std::time::Duration;
 
 const LIMIT: Duration = Duration::from_secs(30);
-/// Reports the launch and stays; fails once like a launchd cleanup when
-/// `<script>.fail-once` exists.
+/// Records its arguments, sends the frame of `<script>.frame` to its broker,
+/// reports the launch and stays; fails once like a launchd cleanup when
+/// `<script>.fail-once` exists. With `<script>.changed` it ends after that many
+/// seconds as a VM process does that cannot share its first folder.
 const VM_PROCESS: &str = r#"#!/bin/sh
+printf '%s\n' "$@" > "$0.args"
+if [ -e "$0.frame" ]; then cat "$0.frame" >&0; fi
+if [ -e "$0.changed" ]; then
+  : > "$0.failing"
+  sleep "$(cat "$0.changed")"
+  while [ "$#" -gt 0 ]; do
+    if [ "$1" = "--spawn-generation" ]; then generation="$2"; fi
+    shift
+  done
+  echo "Error: mount identity changed generation=$generation index=0" >&2
+  exit 1
+fi
 if [ -e "$0.fail-once" ]; then
   rm "$0.fail-once"
   echo "com.apple.security.virtualization entitlement"
@@ -36,7 +50,7 @@ done
 exec sleep 30
 "#;
 
-async fn vms() -> (Guards, Fixture) {
+pub(super) async fn vms() -> (Guards, Fixture) {
     let (guards, fixture) = fixture_with(|state, directory| {
         use std::os::unix::fs::PermissionsExt;
         let script = directory.join("bin/fake-capsem-process");
@@ -59,7 +73,7 @@ async fn prepared(fixture: &Fixture, id: &str, mounts: &[HostMount]) -> Prepared
     }
 }
 
-struct Create {
+pub(super) struct Create {
     mounts: Vec<HostMount>,
     workdir: Option<String>,
     from: Option<(&'static str, bool)>,
@@ -67,7 +81,7 @@ struct Create {
 }
 
 impl Create {
-    fn mounting(mounts: &[HostMount]) -> Self {
+    pub(super) fn mounting(mounts: &[HostMount]) -> Self {
         Self {
             mounts: mounts.to_vec(),
             workdir: None,
@@ -78,7 +92,7 @@ impl Create {
 }
 
 /// A named VM, as the producer under `POST /vms/create` makes it.
-async fn create(fixture: &Fixture, name: &'static str, request: Create) -> anyhow::Result<String> {
+pub(super) async fn create(fixture: &Fixture, name: &'static str, request: Create) -> anyhow::Result<String> {
     let id = crate::new_persistent_vm_id();
     let prepared = prepared(fixture, &id, &request.mounts).await;
     let vm_id = id.clone();
@@ -108,11 +122,11 @@ async fn create(fixture: &Fixture, name: &'static str, request: Create) -> anyho
     Ok(id)
 }
 
-async fn send(fixture: &Fixture, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+pub(super) async fn send(fixture: &Fixture, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
     route_request(crate::build_service_router(fixture.state.clone()), method, uri, body).await
 }
 
-async fn stop(fixture: &Fixture, id: &str) {
+pub(super) async fn stop(fixture: &Fixture, id: &str) {
     let (status, body) = send(fixture, Method::POST, &format!("/vms/{id}/stop"), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     tokio::time::timeout(LIMIT, async {
@@ -125,7 +139,7 @@ async fn stop(fixture: &Fixture, id: &str) {
 }
 
 /// The stand-in boots no guest, so give the session the disk a resume wants.
-fn resumable(fixture: &Fixture, name: &str) {
+pub(super) fn resumable(fixture: &Fixture, name: &str) {
     let mut registry = fixture.state.persistent_registry.lock().unwrap();
     let entry = registry.get_mut(name).expect("registered");
     let rootfs = capsem_core::session::system_overlay_image_path(&entry.session_dir);
@@ -136,7 +150,7 @@ fn resumable(fixture: &Fixture, name: &str) {
     drop(registry);
 }
 
-fn entry(fixture: &Fixture, name: &str) -> crate::PersistentVmEntry {
+pub(super) fn entry(fixture: &Fixture, name: &str) -> crate::PersistentVmEntry {
     fixture
         .state
         .persistent_registry
@@ -147,7 +161,7 @@ fn entry(fixture: &Fixture, name: &str) -> crate::PersistentVmEntry {
         .clone()
 }
 
-fn one_mount(fixture: &Fixture) -> [HostMount; 1] {
+pub(super) fn one_mount(fixture: &Fixture) -> [HostMount; 1] {
     [mount(&fixture.folder("project"), "/workspace/project", false)]
 }
 
@@ -212,7 +226,7 @@ async fn a_producer_refuses_mounts_that_were_not_prepared() {
     assert!(!fixture.state.run_dir.join("persistent").join(&id).exists());
 }
 
-async fn resume(fixture: &Fixture, id: &str) -> (StatusCode, Value) {
+pub(super) async fn resume(fixture: &Fixture, id: &str) -> (StatusCode, Value) {
     send(fixture, Method::POST, &format!("/vms/{id}/resume"), None).await
 }
 
@@ -287,6 +301,13 @@ async fn each_refusal_reaches_the_resume_caller_with_its_status() {
     drop(other);
 
     std::fs::remove_dir_all(source).unwrap();
+    refused(StatusCode::CONFLICT, "project").await;
+    // A link where the folder was, then the folder moved away.
+    std::os::unix::fs::symlink(fixture.folder("elsewhere"), source).unwrap();
+    refused(StatusCode::CONFLICT, "project").await;
+    std::fs::remove_file(source).unwrap();
+    std::fs::create_dir(source).unwrap();
+    std::fs::rename(source, fixture.home.join("moved")).unwrap();
     refused(StatusCode::CONFLICT, "project").await;
 
     std::fs::create_dir(source).unwrap();
@@ -537,10 +558,7 @@ async fn a_refused_create_leaves_no_session_and_no_managed_ownership() {
     let (_guards, fixture) = vms().await;
     let mounts = one_mount(&fixture);
     let secret = [mount(&fixture.folder(".ssh"), "/workspace/keys", true)];
-    for (wanted, status) in [
-        (&mounts, StatusCode::NOT_IMPLEMENTED),
-        (&secret, StatusCode::BAD_REQUEST),
-    ] {
+    for (wanted, status) in [(&secret, StatusCode::BAD_REQUEST)] {
         let named = mounted_request(wanted, json!({"name": "refused"}));
         let (actual, body) = send(&fixture, Method::POST, "/vms/create", Some(named)).await;
         assert_eq!(actual, status, "{body}");
@@ -588,7 +606,7 @@ async fn a_refused_create_leaves_no_session_and_no_managed_ownership() {
     assert!(!fixture.state.run_dir.join("persistent").exists());
 }
 
-fn checked(mounts: &[HostMount]) -> CheckedMounts {
+pub(super) fn checked(mounts: &[HostMount]) -> CheckedMounts {
     CheckedMounts {
         mounts: mounts.to_vec(),
         warnings: vec!["a consequence".into()],
@@ -635,4 +653,67 @@ async fn a_managed_session_starts_with_its_mounts() {
     assert_eq!(response.warnings, ["a consequence"]);
     assert_eq!(fixture.state.instances.lock().unwrap()[&response.id].mounts, mounts);
     assert!(fixture.state.host_mounts.held_until_exit(&response.id).is_some());
+}
+
+pub(super) fn beside_the_stand_in(fixture: &Fixture, suffix: &str) -> std::path::PathBuf {
+    let mut path = fixture.state.process_binary.clone().into_os_string();
+    path.push(suffix);
+    path.into()
+}
+
+/// The `--mount` values the last VM process was started with.
+fn mount_arguments(fixture: &Fixture) -> Vec<String> {
+    let arguments = std::fs::read_to_string(beside_the_stand_in(fixture, ".args")).unwrap();
+    let mut lines = arguments.lines();
+    let mut values = Vec::new();
+    while let Some(line) = lines.next() {
+        if line == "--mount" {
+            values.extend(lines.next().map(String::from));
+        }
+    }
+    values
+}
+
+/// Every VM process shares the folders it was given: its arguments name them,
+/// and its broker changes modes in them.
+#[tokio::test]
+async fn a_created_and_a_resumed_vm_process_gets_its_folders() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let (_guards, fixture) = vms().await;
+    let mounts = one_mount(&fixture);
+    let source = Path::new(&mounts[0].source);
+    let tool = source.join("tool");
+    std::fs::write(&tool, b"tool").unwrap();
+    let folder = std::fs::metadata(source).unwrap();
+    let expected = format!("0:rw:{}:{}:{}", folder.dev(), folder.ino(), source.display());
+    let frame = capsem_proto::upstream_grant::encode_upstream_grant_request(
+        &capsem_proto::upstream_grant::UpstreamGrantRequest::SetGuestMode {
+            request_id: 1,
+            relative_path: b"tool".to_vec(),
+            mode: 0o4751,
+            share: 1,
+        },
+    )
+    .unwrap();
+    std::fs::write(beside_the_stand_in(&fixture, ".frame"), frame).unwrap();
+
+    let id = create(&fixture, "mounted", Create::mounting(&mounts)).await.unwrap();
+    for start in ["create", "resume"] {
+        tokio::time::timeout(LIMIT, async {
+            while std::fs::metadata(&tool).unwrap().permissions().mode() & 0o7777 != 0o751 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{start}: the broker did not change the mounted folder"));
+        assert_eq!(mount_arguments(&fixture), std::slice::from_ref(&expected), "{start}");
+        stop(&fixture, &id).await;
+        if start == "create" {
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o600)).unwrap();
+            std::fs::remove_file(beside_the_stand_in(&fixture, ".args")).unwrap();
+            resumable(&fixture, "mounted");
+            let (status, body) = resume(&fixture, &id).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+    }
 }

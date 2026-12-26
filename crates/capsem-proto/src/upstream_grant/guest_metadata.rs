@@ -14,7 +14,12 @@ const ATIME_NANOS_RANGE: std::ops::Range<usize> = ATIME_SECONDS_RANGE.end..ATIME
 const MTIME_SECONDS_RANGE: std::ops::Range<usize> = ATIME_NANOS_RANGE.end..ATIME_NANOS_RANGE.end + 8;
 const MTIME_NANOS_RANGE: std::ops::Range<usize> = MTIME_SECONDS_RANGE.end..MTIME_SECONDS_RANGE.end + 4;
 const TIME_FIELDS_RANGE: std::ops::Range<usize> = TIME_FLAGS_OFFSET..MTIME_NANOS_RANGE.end;
-pub(super) const RESERVED_RANGE: std::ops::Range<usize> = TIME_FIELDS_RANGE.end..UPSTREAM_GRANT_FRAME_SIZE;
+pub(super) const SHARE_OFFSET: usize = TIME_FIELDS_RANGE.end;
+pub(super) const RESERVED_RANGE: std::ops::Range<usize> = SHARE_OFFSET + 1..UPSTREAM_GRANT_FRAME_SIZE;
+
+/// The highest share a metadata request may name. 0 is the session's own
+/// guest folder, and a mounted host folder is its index plus one.
+pub const MAX_GUEST_SHARE_NUMBER: u8 = 4;
 
 /// One guest-requested file timestamp. Exact values preserve archive metadata;
 /// `Now` and `Omit` retain the corresponding `utimensat(2)` semantics.
@@ -57,6 +62,29 @@ pub(super) fn get_path(frame: &[u8; UPSTREAM_GRANT_FRAME_SIZE]) -> Result<Vec<u8
         bail!("guest-share path padding is nonzero");
     }
     Ok(used.to_vec())
+}
+
+pub(super) fn put_share(frame: &mut [u8; UPSTREAM_GRANT_FRAME_SIZE], share: u8) -> Result<()> {
+    frame[SHARE_OFFSET] = bounded_share(share)?;
+    Ok(())
+}
+
+pub(super) fn get_share(frame: &[u8; UPSTREAM_GRANT_FRAME_SIZE]) -> Result<u8> {
+    bounded_share(frame[SHARE_OFFSET])
+}
+
+fn bounded_share(share: u8) -> Result<u8> {
+    if share > MAX_GUEST_SHARE_NUMBER {
+        bail!("guest share number {share} is out of range");
+    }
+    Ok(share)
+}
+
+pub(super) fn require_empty_share(frame: &[u8; UPSTREAM_GRANT_FRAME_SIZE]) -> Result<()> {
+    if frame[SHARE_OFFSET] != 0 {
+        bail!("record carries an unrelated guest share");
+    }
+    Ok(())
 }
 
 pub(super) fn require_empty_path(path: &[u8]) -> Result<()> {

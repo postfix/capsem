@@ -203,3 +203,89 @@ fn owner_attestation_prepares_private_direct_and_brokered_targets() {
     std::fs::remove_file(attestation.direct_path).unwrap();
     std::fs::remove_file(attestation.guest_path).unwrap();
 }
+
+/// Runs in a process of its own, because confinement cannot be undone.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_confined_owner_reaches_its_mounted_folders_and_not_their_parents() {
+    const PROBE: &str = "CAPSEM_TEST_MOUNT_SANDBOX_ROOT";
+    if let Some(root) = std::env::var_os(PROBE) {
+        probe_mount_grants(Path::new(&root));
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    session_layout(&root.join("session"));
+    for file in [
+        "boot/rootfs",
+        "policy",
+        "home/secret",
+        "home/project/file",
+        "home/data/file",
+    ] {
+        touch(root.join(file));
+    }
+    let (_, module) = module_path!().split_once("::").unwrap();
+    let test = format!("{module}::a_confined_owner_reaches_its_mounted_folders_and_not_their_parents");
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([test.as_str(), "--exact", "--nocapture"])
+        .env(PROBE, &root)
+        .output()
+        .unwrap();
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "{printed}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        printed.contains("mount grants probed"),
+        "the probe did not run: {printed}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+fn probe_mount_grants(root: &Path) {
+    use clap::Parser as _;
+    use std::os::unix::fs::MetadataExt as _;
+
+    let text = |path: &str| root.join(path).to_str().unwrap().to_owned();
+    let mount = |index: u8, mode: &str, path: &str| {
+        let metadata = std::fs::metadata(root.join(path)).unwrap();
+        format!("{index}:{mode}:{}:{}:{}", metadata.dev(), metadata.ino(), text(path))
+    };
+    let args = Args::try_parse_from([
+        "capsem-process",
+        "--id=probe",
+        &format!("--assets-dir={}", text("boot")),
+        &format!("--rootfs={}", text("boot/rootfs")),
+        "--expected-kernel-hash=k",
+        "--expected-initrd-hash=i",
+        "--expected-rootfs-hash=r",
+        &format!("--session-dir={}", text("session")),
+        &format!("--active-policy={}", text("policy")),
+        &format!("--uds-path={}", text("socket")),
+        &format!("--mount={}", mount(0, "rw", "home/project")),
+        &format!("--mount={}", mount(1, "ro", "home/data")),
+    ])
+    .unwrap();
+
+    confine_owner(&args, &root.join("session")).unwrap();
+
+    let open = |path: &str| capsem_foundation::unix::contained::ContainedDir::open_root_no_follow(&root.join(path));
+    open("home/project").expect("the writable mount opens without access to its parents");
+    open("home/data").expect("the read-only mount opens");
+    std::fs::write(root.join("home/project/new"), b"written").unwrap();
+    assert_eq!(std::fs::read(root.join("home/data/file")).unwrap(), b"");
+    let denied = |result: std::io::Result<()>, what: &str| {
+        let kind = result.expect_err(what).kind();
+        assert_eq!(kind, std::io::ErrorKind::PermissionDenied, "{what}");
+    };
+    denied(
+        std::fs::write(root.join("home/data/new"), b"x"),
+        "write a read-only mount",
+    );
+    denied(std::fs::read_dir(root.join("home")).map(drop), "list a mount's parent");
+    denied(File::open(root.join("home/secret")).map(drop), "read beside a mount");
+    println!("mount grants probed");
+}

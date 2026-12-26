@@ -27,6 +27,20 @@ use capsem_foundation::poll::{poll_until, PollOpts};
 /// launches nor dies.
 pub(super) const LAUNCH_CEILING: Duration = Duration::from_millis(500);
 
+/// A create with mounts answers 409 when its process finds a folder changed,
+/// which it can do after [`LAUNCH_CEILING`]. It waits this long for the launch
+/// or the exit, so only a process that does neither takes all of it.
+const MOUNTED_LAUNCH_CEILING: Duration = Duration::from_secs(10);
+
+/// How long a create waits for its VM process.
+pub(super) fn ceiling(mounted: bool) -> Duration {
+    if mounted {
+        MOUNTED_LAUNCH_CEILING
+    } else {
+        LAUNCH_CEILING
+    }
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum LaunchWait {
     /// The guest handshake already completed.

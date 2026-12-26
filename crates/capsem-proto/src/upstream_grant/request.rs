@@ -71,6 +71,7 @@ pub fn encode_upstream_grant_request(request: &UpstreamGrantRequest) -> Result<[
             request_id,
             relative_path,
             mode,
+            share,
         } => {
             require_nonzero("request id", *request_id)?;
             if *mode & !0o7777 != 0 {
@@ -81,12 +82,14 @@ pub fn encode_upstream_grant_request(request: &UpstreamGrantRequest) -> Result<[
             put_u64(&mut frame, REQUEST_ID_RANGE, *request_id);
             put_u16(&mut frame, DETAIL_RANGE, *mode);
             put_path(&mut frame, relative_path)?;
+            put_share(&mut frame, *share)?;
         }
         UpstreamGrantRequest::SetGuestTimes {
             request_id,
             relative_path,
             atime,
             mtime,
+            share,
         } => {
             require_nonzero("request id", *request_id)?;
             validate_guest_share_path(relative_path)?;
@@ -97,6 +100,7 @@ pub fn encode_upstream_grant_request(request: &UpstreamGrantRequest) -> Result<[
             put_u64(&mut frame, REQUEST_ID_RANGE, *request_id);
             put_path(&mut frame, relative_path)?;
             put_guest_times(&mut frame, *atime, *mtime)?;
+            put_share(&mut frame, *share)?;
         }
         UpstreamGrantRequest::OpenLedger { request_id } | UpstreamGrantRequest::OpenApproval { request_id } => {
             require_nonzero("request id", *request_id)?;
@@ -145,6 +149,9 @@ pub fn decode_upstream_grant_request(frame: &[u8; UPSTREAM_GRANT_FRAME_SIZE]) ->
     let relative_path = get_path(frame)?;
     if frame[KIND_OFFSET] != SET_GUEST_TIMES {
         require_empty_time_fields(frame)?;
+    }
+    if !matches!(frame[KIND_OFFSET], SET_GUEST_MODE | SET_GUEST_TIMES) {
+        require_empty_share(frame)?;
     }
     match frame[KIND_OFFSET] {
         OPEN_MCP_AGGREGATOR | OPEN_MCP_AGGREGATOR_WITH_SANDBOX => {
@@ -235,6 +242,7 @@ pub fn decode_upstream_grant_request(frame: &[u8; UPSTREAM_GRANT_FRAME_SIZE]) ->
                 request_id,
                 relative_path,
                 mode: detail,
+                share: get_share(frame)?,
             })
         }
         SET_GUEST_TIMES => {
@@ -252,6 +260,7 @@ pub fn decode_upstream_grant_request(frame: &[u8; UPSTREAM_GRANT_FRAME_SIZE]) ->
                 relative_path,
                 atime,
                 mtime,
+                share: get_share(frame)?,
             })
         }
         OPEN_LEDGER | OPEN_APPROVAL => {

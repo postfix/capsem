@@ -68,7 +68,7 @@ impl Fixture {
     }
 
     fn mount(&self, path: &Path, writable: bool) -> Result<Option<String>, AppError> {
-        let (source, folder) = open_source(path.to_str().unwrap(), writable, false)?;
+        let (source, folder, _) = open_source(path.to_str().unwrap(), writable, false)?;
         self.rules.check(&source, &folder)
     }
 
@@ -103,7 +103,7 @@ fn a_project_folder_is_accepted_and_its_path_is_resolved_once() {
     fixture.accepted(&project, true);
     let link = fixture.root.join("home/link");
     symlink(&project, &link).unwrap();
-    let (source, _) = open_source(link.to_str().unwrap(), true, false).unwrap();
+    let (source, ..) = open_source(link.to_str().unwrap(), true, false).unwrap();
     assert_eq!(source, project.to_str().unwrap());
 
     open_source(project.to_str().unwrap(), true, true).unwrap();

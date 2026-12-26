@@ -498,7 +498,7 @@ pub(super) enum ProvisionAttemptOutcome {
     Launched {
         uds_path: PathBuf,
     },
-    /// Nothing within `launch::LAUNCH_CEILING`; treated as success per the
+    /// Nothing within `launch::ceiling`; treated as success per the
     /// pre-existing contract (exec and file routes own the readiness wait).
     StillBootingTimedOut {
         uds_path: PathBuf,
@@ -506,6 +506,11 @@ pub(super) enum ProvisionAttemptOutcome {
     LaunchdTransient,
     BootCrash {
         tail: String,
+    },
+    /// The VM process could not share this mounted folder as the one that was
+    /// checked. Not retried; the caller discards the create.
+    MountChanged {
+        path: String,
     },
     ProvisionError(anyhow::Error),
 }
@@ -537,6 +542,9 @@ pub(super) fn classify_attempt_decision(outcome: ProvisionAttemptOutcome, id: &s
                  (full logs: `capsem logs {id}`)"
             ),
         )),
+        ProvisionAttemptOutcome::MountChanged { path } => {
+            AttemptDecision::BailWithError(crate::host_mounts::changed_refusal(&path))
+        }
         ProvisionAttemptOutcome::ProvisionError(e) => AttemptDecision::BailWithError(provision_failure(&e)),
     }
 }
@@ -559,6 +567,32 @@ async fn failed_process_log_tail(state: &Arc<ServiceState>, id: &str) -> String 
         })
         .await
         .unwrap_or_else(|error| format!("(log read failed: {})", error.body.error))
+}
+
+/// The mounted folder the just-started VM process of a create could not share.
+/// Its log is in the session's own directory until the reaper of a temporary VM
+/// renames that directory, after which only the kept copy has it. The stored
+/// `last_error` of a named VM is not this log, so it is not read here.
+pub(crate) async fn changed_source_of_create(
+    state: Arc<ServiceState>,
+    id: String,
+    persistent: bool,
+    generation: uuid::Uuid,
+    mounts: Vec<capsem_api::HostMount>,
+) -> Option<String> {
+    if mounts.is_empty() {
+        return None;
+    }
+    state
+        .off_worker(move |state| {
+            let kind = if persistent { "persistent" } else { "sessions" };
+            let named =
+                |session: &std::path::Path| crate::host_mounts::changed_source(session, generation, &mounts, 20);
+            named(&state.run_dir.join(kind).join(&id)).or_else(|| named(&find_failed_session_dir(&state.run_dir, &id)?))
+        })
+        .await
+        .ok()
+        .flatten()
 }
 
 pub(super) fn existing_session_names(state: &ServiceState) -> Vec<String> {
@@ -630,6 +664,7 @@ pub(super) async fn provision_attempt(
     let id_owned = id.to_string();
     let name_owned = name.to_string();
     let version = state.current_version.clone();
+    let mounted = mounts.clone();
     let provision_result = match tokio::task::spawn_blocking(move || {
         state_clone.provision_sandbox_generation(
             ProvisionOptions {
@@ -674,7 +709,7 @@ pub(super) async fn provision_attempt(
         &uds_path.with_extension("ready"),
         &uds_path.with_extension("launched"),
         || state.instances.lock().unwrap().contains_key(id),
-        launch::LAUNCH_CEILING,
+        launch::ceiling(!mounted.is_empty()),
     )
     .await;
     match launch {
@@ -684,6 +719,10 @@ pub(super) async fn provision_attempt(
         launch::LaunchWait::Crashed => {
             // The instance may disappear before its persistent last_error is
             // cached. Read its log during that window; ephemeral evidence lives in `-failed-*`.
+            let changed = changed_source_of_create(Arc::clone(state), id.into(), persistent, generation, mounted);
+            if let Some(path) = changed.await {
+                return ProvisionAttemptOutcome::MountChanged { path };
+            }
             let tail = failed_process_log_tail(state, id).await;
             if is_launchd_cleanup_transient(&tail) {
                 warn!(

@@ -40,7 +40,8 @@ mod mcp_http;
 mod mcp_native;
 mod mcp_spawn;
 mod responses;
-use guest_metadata::{set_guest_mode, set_guest_times};
+use guest_metadata::GuestShares;
+pub(crate) use guest_metadata::MetadataShare;
 use responses::{send_denied, send_response, send_response_descriptors};
 
 #[derive(Debug)]
@@ -71,6 +72,7 @@ pub(crate) struct PendingBroker {
     initial_policy: Arc<BrokerPolicy>,
     updates: mpsc::Receiver<PolicyUpdate>,
     session_dir: Option<PathBuf>,
+    mounts: Vec<MetadataShare>,
     ledger: Option<LedgerSource>,
     proxy: Option<crate::proxy_worker::ProxyWorker>,
     approval: Option<approval::Source>,
@@ -176,6 +178,7 @@ impl PendingBroker {
                 initial_policy,
                 updates,
                 session_dir: None,
+                mounts: Vec::new(),
                 ledger: None,
                 proxy: None,
                 approval: None,
@@ -254,11 +257,13 @@ async fn run(pending: PendingBroker, authority: WorkerGrant) -> Result<BrokerCom
         initial_policy: mut policy,
         mut updates,
         session_dir,
+        mounts,
         mut ledger,
         proxy,
         mut approval,
     } = pending;
     drop(worker);
+    let mut guest_shares = GuestShares::new(session_dir.clone(), mounts);
     let requests =
         WireReceiver::new(socket.try_clone().map_err(|error| error.to_string())?).map_err(|error| error.to_string())?;
     let responses = WireSender::new(socket).map_err(|error| error.to_string())?;
@@ -726,46 +731,9 @@ async fn run(pending: PendingBroker, authority: WorkerGrant) -> Result<BrokerCom
                         }
                     }
                 }
-                UpstreamGrantRequest::SetGuestMode {
-                    request_id,
-                    relative_path,
-                    mode,
-                } => {
-                    let Some(session_dir) = session_dir.as_deref() else {
-                        send_denied(&responses, request_id, UpstreamGrantDenial::NotConfigured).await?;
-                        continue;
-                    };
-                    match set_guest_mode(session_dir, &relative_path, mode) {
-                        Ok(()) => {
-                            send_response(&responses, &UpstreamGrantResponse::GuestModeSet { request_id }, None)
-                                .await?;
-                        }
-                        Err(error) => {
-                            warn!(%error, "guest mode broker refused metadata change");
-                            send_denied(&responses, request_id, UpstreamGrantDenial::NotAllowed).await?;
-                        }
-                    }
-                }
-                UpstreamGrantRequest::SetGuestTimes {
-                    request_id,
-                    relative_path,
-                    atime,
-                    mtime,
-                } => {
-                    let Some(session_dir) = session_dir.as_deref() else {
-                        send_denied(&responses, request_id, UpstreamGrantDenial::NotConfigured).await?;
-                        continue;
-                    };
-                    match set_guest_times(session_dir, &relative_path, atime, mtime) {
-                        Ok(()) => {
-                            send_response(&responses, &UpstreamGrantResponse::GuestTimesSet { request_id }, None)
-                                .await?;
-                        }
-                        Err(error) => {
-                            warn!(%error, "guest timestamp broker refused metadata change");
-                            send_denied(&responses, request_id, UpstreamGrantDenial::NotAllowed).await?;
-                        }
-                    }
+                request @ (UpstreamGrantRequest::SetGuestMode { .. } | UpstreamGrantRequest::SetGuestTimes { .. }) => {
+                    let response = guest_shares.answer(request, &authority).await;
+                    send_response(&responses, &response, None).await?;
                 }
                 UpstreamGrantRequest::OpenLedger { request_id } => {
                     let Some(source) = ledger.take() else {

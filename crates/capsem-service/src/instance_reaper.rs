@@ -194,12 +194,16 @@ pub(super) fn spawn_exit_reaper(
                     entry.suspended = false;
                     entry.checkpoint_path = None;
                     if unexpected_exit {
-                        entry.defunct = true;
+                        // A changed mounted folder does not break the VM: the
+                        // next start checks the folder again.
+                        let changed = crate::host_mounts::changed_source(&session_dir, generation, &entry.mounts, 20);
+                        entry.defunct = changed.is_none();
                         let tail = read_process_log_tail(&session_dir, 20);
                         warn!(
                             id,
                             cause = capsem_core::session::boot_failure_summary(&tail),
-                            "persistent VM marked defunct after unexpected exit"
+                            defunct = entry.defunct,
+                            "persistent VM exited unexpectedly"
                         );
                         entry.last_error = Some(tail);
                     } else {

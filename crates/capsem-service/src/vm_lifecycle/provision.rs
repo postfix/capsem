@@ -246,6 +246,10 @@ impl ServiceState {
             session_dir.clone(),
         )?;
         let upstream_broker = upstream_broker.with_vm_ledger(Arc::clone(&self.ledger_workers), id, &session_dir);
+        let shares = prepared
+            .as_ref()
+            .map(crate::host_mounts::PreparedMounts::metadata_shares);
+        let upstream_broker = upstream_broker.with_metadata_shares(shares.transpose()?.unwrap_or_default());
         let upstream_stdio = upstream_broker.worker_stdio()?;
         let (proxy_upstream_broker, proxy_upstream_policy) =
             crate::upstream_broker::PendingBroker::pair(active_policy.broker_policy())?;
@@ -297,6 +301,9 @@ impl ServiceState {
             child_cmd.env(k, v);
         }
 
+        if let Some(mounts) = &prepared {
+            child_cmd.args(mounts.process_args());
+        }
         let process_spawn_span = tracing::debug_span!(
             target: "capsem.launch",
             capsem_foundation::telemetry::LAUNCH_PROCESS_SPAWN_SPAN,

@@ -311,6 +311,84 @@ fn the_resume_path_has_no_reaper_of_its_own() {
     );
 }
 
+/// A start that ended on a changed mounted folder leaves the VM as it was:
+/// neither the exit reaper nor the log scan marks it defunct.
+#[tokio::test]
+async fn a_changed_mounted_folder_does_not_make_a_vm_defunct() {
+    let (state, _dir) = make_test_state_with_tempdir();
+    let session_dir = state.run_dir.join("persistent").join("mounted-vm");
+    std::fs::create_dir_all(&session_dir).unwrap();
+    let mut entry = test_persistent_entry("mounted", session_dir.clone());
+    entry.mounts = vec![capsem_api::HostMount {
+        source: "/host/project".into(),
+        target: "/workspace/project".into(),
+        read_only: false,
+    }];
+    let id = entry.id.clone();
+    state
+        .persistent_registry
+        .lock()
+        .unwrap()
+        .data
+        .vms
+        .insert("mounted".to_string(), entry);
+    let uds_path = state.run_dir.join("instances").join(format!("{id}.sock"));
+    let child = tokio::process::Command::new("sh")
+        .args(["-c", "exit 1"])
+        .spawn()
+        .expect("spawn a child that fails");
+    insert_fake_instance_with_session_dir(&state, &id, child.id().unwrap(), session_dir.clone());
+    let generation = state.instances.lock().unwrap().get(&id).unwrap().generation;
+    state.instances.lock().unwrap().get_mut(&id).unwrap().persistent = true;
+    crate::instance::persist_spawn_identity(&session_dir, &id, generation).unwrap();
+    let line = capsem_proto::host_mounts::identity_error(generation, 0);
+    std::fs::write(session_dir.join("process.log"), format!("Error: {line}\n")).unwrap();
+    std::fs::write(session_dir.join("serial.log"), "Kernel panic - not syncing\n").unwrap();
+    let retirement = state.retirements.register(&id, generation).unwrap();
+    let reaper = crate::instance_reaper::spawn_exit_reaper(
+        child,
+        id.clone(),
+        "mounted".to_string(),
+        Arc::clone(&state),
+        uds_path,
+        session_dir.clone(),
+        retirement,
+    );
+    tokio::time::timeout(std::time::Duration::from_secs(10), reaper)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let defunct = || {
+        state
+            .persistent_registry
+            .lock()
+            .unwrap()
+            .get("mounted")
+            .unwrap()
+            .defunct
+    };
+    assert!(!defunct(), "the exit");
+    state.reconcile_persistent_defunct_from_logs();
+    assert!(!defunct(), "the log scan");
+
+    // Without the identity error of this start, the old fatal line counts.
+    let kept = state
+        .persistent_registry
+        .lock()
+        .unwrap()
+        .get("mounted")
+        .unwrap()
+        .session_dir
+        .clone();
+    std::fs::write(kept.join("process.log"), "starting\n").unwrap();
+    state
+        .last_defunct_reconcile_ms
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    state.reconcile_persistent_defunct_from_logs();
+    assert!(defunct(), "a fatal log without the identity error");
+}
+
 #[tokio::test]
 async fn the_reaper_marks_a_crashed_persistent_vm_defunct() {
     let (state, _dir) = make_test_state_with_tempdir();

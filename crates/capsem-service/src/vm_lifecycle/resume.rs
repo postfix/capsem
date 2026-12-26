@@ -82,14 +82,17 @@ async fn resume_owned(
         Ok(resumed_id) => {
             let owner = {
                 let instances = state.instances.lock().unwrap();
-                let instance = instances
+                let owner = instances
                     .get(&resumed_id)
-                    .ok_or_else(|| AppError::new(StatusCode::CONFLICT, "resume owner ended before readiness".into()))?;
-                let owner = owner_connection::OwnerConnection::capture(instance)
-                    .map_err(|error| AppError::new(StatusCode::SERVICE_UNAVAILABLE, error))?;
+                    .map(owner_connection::OwnerConnection::capture);
                 drop(instances);
                 owner
             };
+            let Some(owner) = owner else {
+                let ended = || AppError::new(StatusCode::CONFLICT, "resume owner ended before readiness".into());
+                return Err(changed_mount(&state, &resumed_id).await?.unwrap_or_else(ended));
+            };
+            let owner = owner.map_err(|error| AppError::new(StatusCode::SERVICE_UNAVAILABLE, error))?;
             let generation = owner.generation();
             let uds_path = state
                 .instance_socket_path(&resumed_id)
@@ -100,6 +103,9 @@ async fn resume_owned(
                 // and terminal state while reporting resume success. Retire
                 // this failed owner, retaining the checkpoint for retry.
                 stop_failed_resume_process_under_lock(&state, &resumed_id, generation).await?;
+                if let Some(refusal) = changed_mount(&state, &resumed_id).await? {
+                    return Err(refusal);
+                }
                 return Err(AppError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
                     format!("resume failed; inspect session logs before retrying: {e}"),
@@ -151,6 +157,17 @@ async fn resume_owned(
             Err(err)
         }
     }
+}
+
+/// The refusal of a start whose VM process found a mounted folder changed.
+async fn changed_mount(state: &Arc<ServiceState>, id: &str) -> Result<Option<AppError>, AppError> {
+    let Some(entry) = find_persistent_entry_by_route_id(state, id) else {
+        return Ok(None);
+    };
+    let source = state
+        .off_worker(move |_| crate::host_mounts::changed_source_of_last_start(&entry.session_dir, &entry.mounts, 20))
+        .await?;
+    Ok(source.map(|source| crate::host_mounts::changed_refusal(&source)))
 }
 
 /// Tear down a resumed process that failed to reach ready while the

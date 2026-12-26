@@ -150,6 +150,7 @@ fn every_request_round_trips_exactly() {
             request_id: 7,
             relative_path: b"workspace/pyvenv/bin/activate".to_vec(),
             mode: 0o755,
+            share: 0,
         },
         UpstreamGrantRequest::SetGuestTimes {
             request_id: 12,
@@ -159,6 +160,7 @@ fn every_request_round_trips_exactly() {
                 nanoseconds: 123_456_789,
             },
             mtime: GuestFileTime::Now,
+            share: MAX_GUEST_SHARE_NUMBER,
         },
     ] {
         request_roundtrip(request);
@@ -230,11 +232,13 @@ fn guest_mode_paths_are_bounded_normalized_bytes() {
         request_id: 1,
         relative_path: vec![0xff, b'a'],
         mode: 0o700,
+        share: 1,
     });
     request_roundtrip(UpstreamGrantRequest::SetGuestMode {
         request_id: 2,
         relative_path: Vec::new(),
         mode: 0o755,
+        share: 4,
     });
 
     for relative_path in [
@@ -250,6 +254,7 @@ fn guest_mode_paths_are_bounded_normalized_bytes() {
             request_id: 3,
             relative_path,
             mode: 0o644,
+            share: 0,
         })
         .is_err());
     }
@@ -257,8 +262,48 @@ fn guest_mode_paths_are_bounded_normalized_bytes() {
         request_id: 4,
         relative_path: b"file".to_vec(),
         mode: 0o10_000,
+        share: 0,
     })
     .is_err());
+}
+
+#[test]
+fn guest_metadata_names_one_bounded_share_and_no_other_record_does() {
+    let mode = |share| UpstreamGrantRequest::SetGuestMode {
+        request_id: 1,
+        relative_path: b"file".to_vec(),
+        mode: 0o644,
+        share,
+    };
+    let times = |share| UpstreamGrantRequest::SetGuestTimes {
+        request_id: 2,
+        relative_path: b"file".to_vec(),
+        atime: GuestFileTime::Now,
+        mtime: GuestFileTime::Now,
+        share,
+    };
+    for share in [MAX_GUEST_SHARE_NUMBER + 1, u8::MAX] {
+        for request in [mode(share), times(share)] {
+            assert!(encode_upstream_grant_request(&request).is_err(), "{share}");
+        }
+        for request in [mode(0), times(0)] {
+            let mut forged = encode_upstream_grant_request(&request).unwrap();
+            forged[SHARE_OFFSET] = share;
+            assert!(decode_upstream_grant_request(&forged).is_err(), "{share}");
+        }
+    }
+    let mut unrelated = encode_upstream_grant_request(&UpstreamGrantRequest::OpenLedger { request_id: 3 }).unwrap();
+    unrelated[SHARE_OFFSET] = 1;
+    assert!(decode_upstream_grant_request(&unrelated).is_err());
+}
+
+#[test]
+fn a_frame_of_the_version_before_share_numbers_is_refused() {
+    let mut frame = encode_upstream_grant_request(&UpstreamGrantRequest::OpenLedger { request_id: 1 }).unwrap();
+    assert_eq!(frame[VERSION_OFFSET], 11);
+    frame[VERSION_OFFSET] = 10;
+    let error = decode_upstream_grant_request(&frame).unwrap_err();
+    assert!(error.to_string().contains("version 10"), "{error}");
 }
 
 #[test]
@@ -271,12 +316,14 @@ fn guest_timestamp_values_and_padding_are_strict() {
             seconds: 1_234,
             nanoseconds: 999_999_999,
         },
+        share: 0,
     });
     assert!(encode_upstream_grant_request(&UpstreamGrantRequest::SetGuestTimes {
         request_id: 2,
         relative_path: b"file".to_vec(),
         atime: GuestFileTime::Omit,
         mtime: GuestFileTime::Omit,
+        share: 0,
     })
     .is_err());
     assert!(encode_upstream_grant_request(&UpstreamGrantRequest::SetGuestTimes {
@@ -287,6 +334,7 @@ fn guest_timestamp_values_and_padding_are_strict() {
             seconds: 1,
             nanoseconds: 1_000_000_000,
         },
+        share: 0,
     })
     .is_err());
 
@@ -295,6 +343,7 @@ fn guest_timestamp_values_and_padding_are_strict() {
         relative_path: b"file".to_vec(),
         atime: GuestFileTime::Now,
         mtime: GuestFileTime::Omit,
+        share: 0,
     })
     .unwrap();
     let mut reserved_flag = valid;

@@ -306,20 +306,25 @@ impl ServiceState {
             return;
         }
 
-        let candidates: Vec<(String, PathBuf)> = {
+        let candidates: Vec<(String, PathBuf, Vec<capsem_api::HostMount>)> = {
             let registry = self.persistent_registry.lock().unwrap();
             let instances = self.instances.lock().unwrap();
             registry
                 .list()
                 .filter(|entry| !entry.defunct)
                 .filter(|entry| !instances.contains_key(&persistent_entry_vm_id(entry)))
-                .map(|entry| (entry.name.clone(), entry.session_dir.clone()))
+                .map(|entry| (entry.name.clone(), entry.session_dir.clone(), entry.mounts.clone()))
                 .collect()
         };
 
         let updates: Vec<(String, String)> = candidates
             .into_iter()
-            .filter_map(|(name, session_dir)| read_boot_failure_tail(&session_dir).map(|tail| (name, tail)))
+            // A start that ended on a changed mounted folder says nothing about
+            // the VM, whatever an older boot left in its logs.
+            .filter(|(_, session_dir, mounts)| {
+                crate::host_mounts::changed_source_of_last_start(session_dir, mounts, 80).is_none()
+            })
+            .filter_map(|(name, session_dir, _)| read_boot_failure_tail(&session_dir).map(|tail| (name, tail)))
             .collect();
         if updates.is_empty() {
             return;

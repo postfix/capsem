@@ -23,6 +23,9 @@ use capsem_proto::upstream_grant::{
 use tokio::sync::{mpsc, oneshot};
 
 mod approval;
+mod guest_metadata;
+pub use guest_metadata::{mount_mode_mask, MountMetadataAuthority};
+use guest_metadata::{set_guest_mode, set_guest_times};
 mod mcp;
 
 const COMMAND_CAPACITY: usize = 64;
@@ -69,12 +72,14 @@ enum Command {
     SetGuestMode {
         relative_path: Vec<u8>,
         mode: u16,
+        share: u8,
         reply: oneshot::Sender<Result<(), String>>,
     },
     SetGuestTimes {
         relative_path: Vec<u8>,
         atime: GuestFileTime,
         mtime: GuestFileTime,
+        share: u8,
         reply: oneshot::Sender<Result<(), String>>,
     },
     OpenDns {
@@ -210,39 +215,6 @@ impl UpstreamGrantClient {
 impl crate::container::publish::LoopbackListenerAuthority for UpstreamGrantClient {
     fn open(&self, port: u16) -> crate::container::publish::LoopbackListenerFuture<'_> {
         Box::pin(async move { self.open_loopback_listener(port).await.map_err(io::Error::other) })
-    }
-}
-
-impl crate::GuestMetadataAuthority for UpstreamGrantClient {
-    fn set_mode(&self, relative_path: &[u8], mode: u16) -> io::Result<()> {
-        let (reply, result) = oneshot::channel();
-        self.commands
-            .blocking_send(Command::SetGuestMode {
-                relative_path: relative_path.to_vec(),
-                mode,
-                reply,
-            })
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "upstream grant channel is closed"))?;
-        result
-            .blocking_recv()
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "upstream grant channel stopped"))?
-            .map_err(io::Error::other)
-    }
-
-    fn set_times(&self, relative_path: &[u8], atime: GuestFileTime, mtime: GuestFileTime) -> io::Result<()> {
-        let (reply, result) = oneshot::channel();
-        self.commands
-            .blocking_send(Command::SetGuestTimes {
-                relative_path: relative_path.to_vec(),
-                atime,
-                mtime,
-                reply,
-            })
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "upstream grant channel is closed"))?;
-        result
-            .blocking_recv()
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "upstream grant channel stopped"))?
-            .map_err(io::Error::other)
     }
 }
 
@@ -385,19 +357,21 @@ async fn dispatch(
         Command::SetGuestMode {
             relative_path,
             mode,
+            share,
             reply,
         } => finish(
             reply,
-            set_guest_mode(sender, receiver, request_id, relative_path, mode).await,
+            set_guest_mode(sender, receiver, request_id, relative_path, mode, share).await,
         ),
         Command::SetGuestTimes {
             relative_path,
             atime,
             mtime,
+            share,
             reply,
         } => finish(
             reply,
-            set_guest_times(sender, receiver, request_id, relative_path, atime, mtime).await,
+            set_guest_times(sender, receiver, request_id, relative_path, atime, mtime, share).await,
         ),
         Command::OpenDns {
             upstream_index,
@@ -623,76 +597,6 @@ async fn open_ledger(
         }
         response => Err(format!(
             "unexpected session ledger response for request {request_id}: {response:?}"
-        )),
-    }
-}
-
-async fn set_guest_mode(
-    sender: &WireSender,
-    receiver: &WireReceiver,
-    request_id: u64,
-    relative_path: Vec<u8>,
-    mode: u16,
-) -> Result<Result<(), String>, String> {
-    send_request(
-        sender,
-        &UpstreamGrantRequest::SetGuestMode {
-            request_id,
-            relative_path,
-            mode,
-        },
-    )
-    .await?;
-    let (response, fds) = receive_response(receiver).await?;
-    if !fds.is_empty() {
-        return Err("guest mode response carried a descriptor".into());
-    }
-    match response {
-        UpstreamGrantResponse::GuestModeSet {
-            request_id: response_id,
-        } if response_id == request_id => Ok(Ok(())),
-        UpstreamGrantResponse::Denied {
-            request_id: response_id,
-            reason,
-        } if response_id == request_id => Ok(Err(format!("guest mode change denied: {reason:?}"))),
-        response => Err(format!(
-            "unexpected guest mode response for request {request_id}: {response:?}"
-        )),
-    }
-}
-
-async fn set_guest_times(
-    sender: &WireSender,
-    receiver: &WireReceiver,
-    request_id: u64,
-    relative_path: Vec<u8>,
-    atime: GuestFileTime,
-    mtime: GuestFileTime,
-) -> Result<Result<(), String>, String> {
-    send_request(
-        sender,
-        &UpstreamGrantRequest::SetGuestTimes {
-            request_id,
-            relative_path,
-            atime,
-            mtime,
-        },
-    )
-    .await?;
-    let (response, fds) = receive_response(receiver).await?;
-    if !fds.is_empty() {
-        return Err("guest timestamp response carried a descriptor".into());
-    }
-    match response {
-        UpstreamGrantResponse::GuestTimesSet {
-            request_id: response_id,
-        } if response_id == request_id => Ok(Ok(())),
-        UpstreamGrantResponse::Denied {
-            request_id: response_id,
-            reason,
-        } if response_id == request_id => Ok(Err(format!("guest timestamp change denied: {reason:?}"))),
-        response => Err(format!(
-            "unexpected guest timestamp response for request {request_id}: {response:?}"
         )),
     }
 }

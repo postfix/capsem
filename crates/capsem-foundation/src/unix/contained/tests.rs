@@ -689,6 +689,55 @@ fn relative_mode_changes_refuse_links_and_traversal() {
 }
 
 #[test]
+fn masked_mode_changes_give_the_folder_mask_to_folders_only() {
+    let tree = tree();
+    let at = |rel: &str| tree.root_path.join(rel);
+    std::fs::create_dir(at("folder")).unwrap();
+    std::fs::create_dir(at("closed")).unwrap();
+    std::fs::write(at("file"), b"data").unwrap();
+    std::fs::set_permissions(at("closed"), std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    // The held folder, a folder, a file and a folder that cannot be opened.
+    for (rel, expected) in [("folder", 0o3751), ("file", 0o1751), ("closed", 0o1751), ("", 0o3751)] {
+        tree.root
+            .set_relative_mode_masked(Path::new(rel), 0o7751, 0o3777, 0o1777)
+            .unwrap();
+        assert_eq!(std::fs::metadata(at(rel)).unwrap().mode() & 0o7777, expected, "{rel:?}");
+    }
+}
+
+#[test]
+fn masked_mode_changes_refuse_links_sockets_and_traversal() {
+    let tree = tree();
+    let secret = tree.outside.join("secret");
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    symlink(&secret, tree.root_path.join("link")).unwrap();
+    symlink(&tree.outside, tree.root_path.join("dir-link")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(tree.root_path.join("socket")).unwrap();
+    let before = std::fs::metadata(&tree.outside).unwrap().mode() & 0o7777;
+
+    for path in [
+        "link",
+        "dir-link",
+        "dir-link/secret",
+        "socket",
+        "missing",
+        "../outside",
+        "/tmp",
+        "a/../b",
+    ] {
+        assert!(
+            tree.root
+                .set_relative_mode_masked(Path::new(path), 0o777, 0o3777, 0o1777)
+                .is_err(),
+            "accepted {path}"
+        );
+    }
+    assert_eq!(std::fs::metadata(secret).unwrap().mode() & 0o7777, 0o600);
+    assert_eq!(std::fs::metadata(&tree.outside).unwrap().mode() & 0o7777, before);
+}
+
+#[test]
 fn explicit_no_follow_root_refuses_final_and_ancestor_links_without_creating_paths() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

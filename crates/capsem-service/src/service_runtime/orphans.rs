@@ -113,11 +113,20 @@ pub(super) fn retire(root: &Path) -> Result<()> {
     }
     let forced_exit = Instant::now() + EXIT_GRACE;
     for target in forced {
-        ensure!(
-            target.handle.wait_until_exit(forced_exit)?,
-            "original startup process exit unconfirmed"
-        );
+        require_exit(target.observed.pid, target.handle.wait_until_exit(forced_exit)?)?;
     }
+    Ok(())
+}
+
+/// The service does not start while a leftover process lives: it may still
+/// write to a mounted folder. One that survives a kill is stuck in the kernel.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn require_exit(pid: u32, exited: bool) -> Result<()> {
+    ensure!(
+        exited,
+        "original startup process exit unconfirmed: process {pid} did not end after it was killed; an unavailable \
+         network folder that it has mounted may be the cause"
+    );
     Ok(())
 }
 

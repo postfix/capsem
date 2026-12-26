@@ -121,6 +121,7 @@ pub(crate) async fn provision_checked(
 
     let id_for_loop = id.clone();
     let attempt_num = std::sync::atomic::AtomicU32::new(0);
+    let mount_changed = std::sync::atomic::AtomicBool::new(false);
     let result = capsem_foundation::poll::poll_until(opts, || {
         let state = Arc::clone(&state);
         let id = id_for_loop.clone();
@@ -148,6 +149,7 @@ pub(crate) async fn provision_checked(
             .as_ref()
             .and_then(|container| container.workdir.clone());
         let attempt = attempt_num.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let mount_changed = &mount_changed;
         async move {
             // Before retry attempts (>1), clear any state the prior
             // failed attempt left behind so provision_sandbox does not
@@ -221,6 +223,9 @@ pub(crate) async fn provision_checked(
             } else if let ProvisionAttemptOutcome::ProvisionError(ref e) = outcome {
                 error!(id, error = format!("{e:#}"), "provision failed");
             }
+            if matches!(outcome, ProvisionAttemptOutcome::MountChanged { .. }) {
+                mount_changed.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
             match classify_attempt_decision(outcome, &id) {
                 AttemptDecision::Succeed(uds_path) => Some(Ok(uds_path)),
                 AttemptDecision::RetryAfterCleanup => None, // poll_until retries
@@ -241,7 +246,13 @@ pub(crate) async fn provision_checked(
             response.warnings = checked.warnings;
             Ok(Json(response))
         }
-        Ok(Err(app_err)) => Err(app_err),
+        Ok(Err(app_err)) => {
+            // Only now: the discard takes the VZ lock that the attempt held.
+            if mount_changed.load(std::sync::atomic::Ordering::SeqCst) {
+                discard_failed_create(&state, &id).await;
+            }
+            Err(app_err)
+        }
         Err(timed_out) => {
             // Exhausted retries on launchd transient. Surface the most
             // recent failed-attempt tail so the user sees what VZ said,

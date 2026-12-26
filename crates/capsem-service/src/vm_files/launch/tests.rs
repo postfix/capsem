@@ -91,6 +91,12 @@ fn the_ceiling_is_the_old_fixed_wait() {
 }
 
 #[test]
+fn only_a_create_with_mounts_waits_longer() {
+    assert_eq!(ceiling(false), LAUNCH_CEILING);
+    assert_eq!(ceiling(true), Duration::from_secs(10));
+}
+
+#[test]
 fn prepared_empty_sentinels_do_not_publish_readiness() {
     let (_dir, ready, launched) = paths();
     std::fs::File::create(&ready).unwrap();

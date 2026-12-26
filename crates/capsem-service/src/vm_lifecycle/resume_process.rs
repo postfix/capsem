@@ -160,6 +160,8 @@ impl ServiceState {
         )?;
         let upstream_broker =
             upstream_broker.with_vm_ledger(Arc::clone(&self.ledger_workers), &vm_id, &entry.session_dir);
+        let shares = mounts.as_ref().map(crate::host_mounts::PreparedMounts::metadata_shares);
+        let upstream_broker = upstream_broker.with_metadata_shares(shares.transpose()?.unwrap_or_default());
         let upstream_stdio = upstream_broker.worker_stdio()?;
         let (proxy_upstream_broker, proxy_upstream_policy) =
             crate::upstream_broker::PendingBroker::pair(active_policy.broker_policy())?;
@@ -208,6 +210,9 @@ impl ServiceState {
 
         let generation = capsem_crypto::uuid_v4();
         crate::instance::persist_spawn_identity(&entry.session_dir, &vm_id, generation)?;
+        if let Some(mounts) = &mounts {
+            child_cmd.args(mounts.process_args());
+        }
         let process_spawn_span = tracing::debug_span!(
             target: "capsem.launch",
             capsem_foundation::telemetry::LAUNCH_PROCESS_SPAWN_SPAN,

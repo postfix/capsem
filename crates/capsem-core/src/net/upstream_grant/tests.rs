@@ -458,6 +458,7 @@ async fn guest_mode_changes_use_the_serialized_coordinator_channel() {
                 request_id: 1,
                 relative_path: b"workspace/pyvenv/bin/activate".to_vec(),
                 mode: 0o755,
+                share: 0,
             }
         );
         send_response(&responses, &UpstreamGrantResponse::GuestModeSet { request_id: 1 }, None).await;
@@ -489,6 +490,7 @@ async fn guest_timestamp_changes_use_the_serialized_coordinator_channel() {
                     seconds: 1234,
                     nanoseconds: 5678,
                 },
+                share: 0,
             }
         );
         send_response(
@@ -514,6 +516,45 @@ async fn guest_timestamp_changes_use_the_serialized_coordinator_channel() {
     .await
     .unwrap();
     broker_task.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_share_authority_sends_its_own_share_number_and_mode_mask() {
+    let (broker, worker) = UnixStream::pair().unwrap();
+    let client = Arc::new(UpstreamGrantClient::start(worker).unwrap());
+    let (requests, responses) = channels(broker);
+    let broker_task = tokio::spawn(async move {
+        let mut shares = Vec::new();
+        for _ in 0..3 {
+            let response = match receive_request(&requests).await {
+                UpstreamGrantRequest::SetGuestMode { request_id, share, .. } => {
+                    shares.push(share);
+                    UpstreamGrantResponse::GuestModeSet { request_id }
+                }
+                UpstreamGrantRequest::SetGuestTimes { request_id, share, .. } => {
+                    shares.push(share);
+                    UpstreamGrantResponse::GuestTimesSet { request_id }
+                }
+                request => panic!("unexpected request: {request:?}"),
+            };
+            send_response(&responses, &response, None).await;
+        }
+        shares
+    });
+    let mount = client.mount_authority(2);
+    assert_eq!((mount.mode_mask(true), mount.mode_mask(false)), (0o3777, 0o1777));
+    assert_eq!((client.mode_mask(true), client.mode_mask(false)), (0o7777, 0o7777));
+    let session = Arc::clone(&client);
+    tokio::task::spawn_blocking(move || {
+        mount.set_mode(b"tool", 0o755).unwrap();
+        mount
+            .set_times(b"tool", GuestFileTime::Now, GuestFileTime::Now)
+            .unwrap();
+        session.set_mode(b"tool", 0o755).unwrap();
+    })
+    .await
+    .unwrap();
+    assert_eq!(broker_task.await.unwrap(), [3, 3, 0]);
 }
 
 #[tokio::test]

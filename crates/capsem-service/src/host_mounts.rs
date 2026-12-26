@@ -2,12 +2,15 @@
 //! holds which folder. Every check fails closed.
 
 use crate::lifecycle_readiness::SelectionRefusal;
+use crate::upstream_broker::MetadataShare;
 use crate::ServiceState;
 use axum::http::StatusCode;
 use capsem_api::{HostMount, ProvisionRequest, VmLifecycleIntent};
 use capsem_core::net::policy_config::{load_mount_access, policy_file_paths, MountAccess};
+use capsem_foundation::unix::contained::ContainedDir;
 use capsem_logger::events::EnvironmentRevisionParent;
 use capsem_service::errors::AppError;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +21,7 @@ mod reservations;
 mod sources;
 
 pub(crate) use detached::run_detached;
-use reservations::{Folder, Held, Holding, Refusal, Reservations};
+use reservations::{Folder, Held, Holding, Identity, Refusal, Reservations};
 
 #[cfg(test)]
 mod tests;
@@ -109,7 +112,7 @@ impl HostMounts {
     /// Reserve a made-up folder for `vm_id`, as a start with a mount does.
     pub(crate) fn reserve_for_test(&self, vm_id: &str) -> PreparedMounts {
         let folder = Folder {
-            identity: reservations::Identity { dev: 0, ino: 0 },
+            identity: Identity { dev: 0, ino: 0 },
             parents: Vec::new(),
             writable: true,
         };
@@ -117,6 +120,7 @@ impl HostMounts {
         PreparedMounts {
             held,
             mounts: Vec::new(),
+            folders: Vec::new(),
         }
     }
 
@@ -147,17 +151,17 @@ pub(crate) async fn check_request(
     request: &ProvisionRequest,
 ) -> Result<CheckedMounts, AppError> {
     let checked = check_mounts(state, request).await?;
-    if !checked.mounts.is_empty() {
-        // Removed when the VM process can share a folder.
+    // Only the Linux VM process can share a folder.
+    if !checked.mounts.is_empty() && !cfg!(target_os = "linux") {
         return Err(AppError::new(
             StatusCode::NOT_IMPLEMENTED,
-            "host folder mounts are not supported yet".into(),
+            "host folder mounts are not supported on this system yet".into(),
         ));
     }
     Ok(checked)
 }
 
-/// All checks of [`check_request`] except the temporary refusal.
+/// All checks of [`check_request`] except the refusal of the system itself.
 pub(crate) async fn check_mounts(
     state: &Arc<ServiceState>,
     request: &ProvisionRequest,
@@ -231,6 +235,8 @@ fn unreadable(error: String) -> AppError {
 struct Sources {
     mounts: Vec<HostMount>,
     folders: Vec<Folder>,
+    /// The opened folders, in the order of `folders`.
+    directories: Vec<ContainedDir>,
     warnings: Vec<String>,
 }
 
@@ -251,15 +257,16 @@ async fn check_sources(
     let mut sources = Sources {
         mounts: Vec::new(),
         folders: Vec::new(),
+        directories: Vec::new(),
         warnings: Vec::new(),
     };
     for mount in mounts {
         let (rules, source, writable) = (Arc::clone(&rules), mount.source.clone(), !mount.read_only);
         let limit = deadline.saturating_duration_since(Instant::now());
-        let (source, folder, warning) = run_detached(&mount.source, limit, move || {
-            let (path, folder) = sources::open_source(&source, writable, stored)?;
+        let (source, folder, directory, warning) = run_detached(&mount.source, limit, move || {
+            let (path, folder, directory) = sources::open_source(&source, writable, stored)?;
             let warning = rules.check(&path, &folder)?;
-            Ok::<_, AppError>((path, folder, warning))
+            Ok::<_, AppError>((path, folder, directory, warning))
         })
         .await
         .ok_or_else(|| {
@@ -273,6 +280,7 @@ async fn check_sources(
             ..mount.clone()
         });
         sources.folders.push(folder);
+        sources.directories.push(directory);
         sources.warnings.extend(warning);
     }
     refuse_overlapping_sources(&sources)?;
@@ -302,11 +310,41 @@ fn refuse_overlapping_sources(sources: &Sources) -> Result<(), AppError> {
 pub(crate) struct PreparedMounts {
     held: Held,
     mounts: Vec<HostMount>,
+    /// The folders that were checked, in mount order, and what they were then.
+    /// Held until the VM process has exited.
+    folders: Vec<(ContainedDir, Identity)>,
 }
 
 impl PreparedMounts {
     pub(crate) fn mounts(&self) -> &[HostMount] {
         &self.mounts
+    }
+
+    /// The `--mount INDEX:MODE:DEV:INO:PATH` arguments of the VM process. The
+    /// path comes last, so it may contain colons.
+    pub(crate) fn process_args(&self) -> Vec<String> {
+        self.mounts
+            .iter()
+            .zip(&self.folders)
+            .enumerate()
+            .flat_map(|(index, (mount, (_, identity)))| {
+                let mode = if mount.read_only { "ro" } else { "rw" };
+                let (dev, ino) = (identity.dev, identity.ino);
+                [
+                    "--mount".to_string(),
+                    format!("{index}:{mode}:{dev}:{ino}:{}", mount.source),
+                ]
+            })
+            .collect()
+    }
+
+    /// The broker's own descriptors of the checked folders.
+    pub(crate) fn metadata_shares(&self) -> io::Result<Vec<MetadataShare>> {
+        self.mounts
+            .iter()
+            .zip(&self.folders)
+            .map(|(mount, (folder, _))| Ok(MetadataShare::new(folder.try_clone()?, mount.read_only)))
+            .collect()
     }
 
     /// The child process now owns them: only [`Self::release`] frees them.
@@ -343,6 +381,7 @@ pub(crate) async fn prepare(
         return Ok(Prepared::Mounts(PreparedMounts {
             held: Held::none(table),
             mounts: Vec::new(),
+            folders: Vec::new(),
         }));
     }
     let names = mounts
@@ -393,11 +432,13 @@ pub(crate) async fn prepare(
             // The end of the service does not wait for a hung folder.
             () = ending(state) => continue,
         };
+        let identities: Vec<Identity> = sources.folders.iter().map(|folder| folder.identity).collect();
         match table.reserve(vm_id, sources.folders) {
             Ok(held) => {
                 return Ok(Prepared::Mounts(PreparedMounts {
                     held,
                     mounts: sources.mounts,
+                    folders: sources.directories.into_iter().zip(identities).collect(),
                 }))
             }
             // Another start of this VM came first: wait for it.
@@ -417,6 +458,37 @@ pub(crate) async fn prepare(
             }
         }
     }
+}
+
+/// The source of the mount that the start `generation` of this session could
+/// not share, as the last `lines` of its process log say.
+pub(crate) fn changed_source(
+    session_dir: &Path,
+    generation: uuid::Uuid,
+    mounts: &[HostMount],
+    lines: usize,
+) -> Option<String> {
+    let tail = crate::vm_files::read_process_log_tail(session_dir, lines);
+    let index = capsem_proto::host_mounts::identity_error_index(&tail, generation)?;
+    mounts.get(usize::from(index)).map(|mount| mount.source.clone())
+}
+
+/// [`changed_source`] for the last start that recorded itself in this session.
+pub(crate) fn changed_source_of_last_start(session_dir: &Path, mounts: &[HostMount], lines: usize) -> Option<String> {
+    if mounts.is_empty() {
+        return None;
+    }
+    let session = ContainedDir::open_root(session_dir).ok()?;
+    let started = capsem_core::session::read_spawn_identity(&session).ok()??;
+    changed_source(session_dir, started.generation(), mounts, lines)
+}
+
+/// The answer to a start whose VM process found `source` changed.
+pub(crate) fn changed_refusal(source: &str) -> AppError {
+    AppError::new(
+        StatusCode::CONFLICT,
+        format!("mounted folder {source:?} changed while the VM was starting; check the folder and try again"),
+    )
 }
 
 async fn ending(state: &ServiceState) {

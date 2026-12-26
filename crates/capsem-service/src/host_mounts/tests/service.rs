@@ -2,7 +2,7 @@
 //! repository rule.
 
 use crate::host_mounts::{
-    check_mounts, check_request, prepare, refuse_repositories, run_detached, Prepared, PreparedMounts,
+    changed_source, check_mounts, check_request, prepare, refuse_repositories, run_detached, Prepared, PreparedMounts,
 };
 use crate::tests::{
     insert_fake_instance_with_session_dir, install_empty_settings_env, test_persistent_entry, test_state,
@@ -111,7 +111,7 @@ async fn a_request_without_mounts_reads_no_settings() {
 }
 
 #[tokio::test]
-async fn an_accepted_request_has_canonical_sources_and_warnings_and_is_refused_with_501_for_now() {
+async fn an_accepted_request_has_canonical_sources_and_warnings() {
     let (_guards, fixture) = fixture().await;
     let project = fixture.folder("project");
     let agent = fixture.folder(".claude");
@@ -127,8 +127,87 @@ async fn an_accepted_request_has_canonical_sources_and_warnings_and_is_refused_w
     assert_eq!(checked.warnings.len(), 1);
     assert!(checked.warnings[0].starts_with(agent.to_str().unwrap()));
 
-    let error = check_request(&fixture.state, &wanted).await.unwrap_err();
-    assert_eq!(error.status, StatusCode::NOT_IMPLEMENTED);
+    let accepted = check_request(&fixture.state, &wanted).await;
+    if cfg!(target_os = "linux") {
+        assert_eq!(accepted.unwrap().mounts, checked.mounts);
+    } else {
+        // Only the Linux VM process can share a folder.
+        assert_eq!(accepted.unwrap_err().status, StatusCode::NOT_IMPLEMENTED);
+    }
+}
+
+#[tokio::test]
+async fn a_prepared_start_hands_over_the_folders_it_checked() {
+    use std::os::unix::fs::MetadataExt as _;
+    let (_guards, fixture) = fixture().await;
+    let project = fixture.folder("a:b/pro ject \u{fc}");
+    let data = fixture.folder("data");
+    let wanted = [
+        mount(&project, "/workspace/project", false),
+        mount(&data, "/workspace/data", true),
+    ];
+    let Ok(Prepared::Mounts(prepared)) = prepare(&fixture.state, "vm", &wanted, LIMIT).await else {
+        panic!("the folders must be prepared");
+    };
+    let identity = |path: &Path| {
+        let metadata = std::fs::metadata(path).unwrap();
+        (metadata.dev(), metadata.ino())
+    };
+    let (first, second) = (identity(&project), identity(&data));
+    let value = |index: u8, mode: &str, (dev, ino): (u64, u64), path: &Path| {
+        format!("{index}:{mode}:{dev}:{ino}:{}", path.display())
+    };
+    assert_eq!(
+        prepared.process_args(),
+        [
+            "--mount".to_string(),
+            value(0, "rw", first, &project),
+            "--mount".to_string(),
+            value(1, "ro", second, &data),
+        ]
+    );
+
+    // The broker's descriptors are those of the check, not a second look.
+    std::fs::rename(&project, fixture.home.join("moved")).unwrap();
+    std::os::unix::fs::symlink(&data, &project).unwrap();
+    let shares: Vec<_> = prepared
+        .metadata_shares()
+        .unwrap()
+        .iter()
+        .map(|share| {
+            let metadata = share.root.metadata().unwrap();
+            ((metadata.dev(), metadata.ino()), share.read_only)
+        })
+        .collect();
+    assert_eq!(shares, [(first, false), (second, true)]);
+}
+
+#[test]
+fn a_changed_folder_is_named_only_for_the_start_that_reported_it() {
+    let session = tempfile::tempdir().unwrap();
+    let log = |text: &str| std::fs::write(session.path().join("process.log"), text).unwrap();
+    let (this, earlier) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+    let mounts = [
+        mount(Path::new("/host/first"), "/workspace/first", false),
+        mount(Path::new("/host/second"), "/workspace/second", false),
+    ];
+    let named = |lines| changed_source(session.path(), this, &mounts, lines);
+    assert_eq!(named(20), None, "there is no log");
+
+    let line = capsem_proto::host_mounts::identity_error(this, 1);
+    log(&format!("starting\nError: {line}\n\nCaused by:\n    missing\n"));
+    assert_eq!(named(20).as_deref(), Some("/host/second"));
+    assert_eq!(named(1), None, "only the last lines are searched");
+
+    let old = capsem_proto::host_mounts::identity_error(earlier, 0);
+    log(&format!("Error: {old}\nstarting again\nthread 'main' panicked\n"));
+    assert_eq!(named(20), None, "an earlier start's line is not this start's");
+
+    log(&format!(
+        "Error: {}\n",
+        capsem_proto::host_mounts::identity_error(this, 3)
+    ));
+    assert_eq!(named(20), None, "no such mount");
 }
 
 #[tokio::test]

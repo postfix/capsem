@@ -6,6 +6,7 @@ mod credential_login;
 mod guest_control;
 mod guest_env;
 mod helpers;
+mod host_mounts;
 mod ipc;
 mod job_store;
 mod mcp_runtime;
@@ -206,6 +207,9 @@ struct Args {
     metric_broker: bool,
     #[arg(long, value_parser = parse_checkpoint_path)]
     checkpoint_path: Option<PathBuf>,
+    /// A checked host folder to share: `INDEX:MODE:DEV:INO:PATH`.
+    #[arg(long = "mount")]
+    mounts: Vec<host_mounts::MountSpec>,
 }
 
 fn parse_checkpoint_path(value: &str) -> std::result::Result<PathBuf, String> {
@@ -362,7 +366,8 @@ fn main() -> Result<()> {
     // that remounts it read-write still cannot write it.
     let disk_reserve =
         capsem_core::host_disk::DiskReserve::from_settings(&capsem_core::net::policy_config::load_merged_vm_settings());
-    let virtiofs_shares = vec![
+    let host_folders = host_mounts::open(&args.mounts, args.spawn_generation.as_deref())?;
+    let mut virtiofs_shares = vec![
         VirtioFsShare {
             tag: "capsem".into(),
             host_path: guest_dir,
@@ -380,6 +385,7 @@ fn main() -> Result<()> {
             host_edits: false,
         },
     ];
+    virtiofs_shares.extend(host_folders.shares(disk_reserve, &upstream_grants));
 
     // Attach the system-overlay rootfs.img as a virtio-blk device (/dev/vdb in
     // the guest). capsem-init mounts it as the overlayfs upper directly --
@@ -419,29 +425,30 @@ fn main() -> Result<()> {
         (Some(owner), Some(broker))
     };
     let aggregator = rt.block_on(connect_mcp_aggregator(&mcp_servers, &upstream_grants, sandbox_broker))?;
-    let prepared_vm = prepare_vm(BootOptions {
-        assets: &args.assets_dir,
-        kernel_override: args.kernel.as_deref(),
-        initrd_override: args.initrd.as_deref(),
-        rootfs_override: Some(&args.rootfs),
-        cmdline: capsem_core::vm::config::KERNEL_CMDLINE,
-        system_overlay_disk: Some(&system_img),
-        virtiofs_shares: &virtiofs_shares,
-        cpu_count: args.cpus,
-        ram_bytes: args.ram_mb * 1024 * 1024,
-        checkpoint_path: args
-            .checkpoint_path
-            .clone()
-            .map(|p| if p.is_absolute() { p } else { session_dir.join(p) }),
-        machine_identifier_path: Some(&machine_identifier_path),
-        serial_log_path: None,
-        expected_asset_hashes: Some(capsem_assets::asset_manager::ExpectedAssetHashes {
-            kernel: args.expected_kernel_hash.clone(),
-            initrd: args.expected_initrd_hash.clone(),
-            rootfs: args.expected_rootfs_hash.clone(),
-        }),
-    })?
-    .with_serial_log(serial_log.clone());
+    let prepared_vm = host_folders
+        .explain(prepare_vm(BootOptions {
+            assets: &args.assets_dir,
+            kernel_override: args.kernel.as_deref(),
+            initrd_override: args.initrd.as_deref(),
+            rootfs_override: Some(&args.rootfs),
+            cmdline: capsem_core::vm::config::KERNEL_CMDLINE,
+            system_overlay_disk: Some(&system_img),
+            virtiofs_shares: &virtiofs_shares,
+            cpu_count: args.cpus,
+            ram_bytes: args.ram_mb * 1024 * 1024,
+            checkpoint_path: args
+                .checkpoint_path
+                .clone()
+                .map(|p| if p.is_absolute() { p } else { session_dir.join(p) }),
+            machine_identifier_path: Some(&machine_identifier_path),
+            serial_log_path: None,
+            expected_asset_hashes: Some(capsem_assets::asset_manager::ExpectedAssetHashes {
+                kernel: args.expected_kernel_hash.clone(),
+                initrd: args.expected_initrd_hash.clone(),
+                rootfs: args.expected_rootfs_hash.clone(),
+            }),
+        }))?
+        .with_serial_log(serial_log.clone());
 
     let prepared_seats = private_seats::prepare(private_seats::Seats {
         id: &args.id,
@@ -482,7 +489,7 @@ fn main() -> Result<()> {
     let checkpoint = Arc::new(vsock::SuspendFiles::prepare(&session_dir).context("prepare checkpoint handles")?);
     let attestation = prepare_owner_sandbox_attestation(&session_dir)?;
 
-    confine_owner(&args, &session_dir).context("install VM-owner confinement")?;
+    host_folders.explain(confine_owner(&args, &session_dir).context("install VM-owner confinement"))?;
     rt.block_on(attest_owner(
         attestation,
         prepared_seats.service_socket.clone(),
@@ -498,6 +505,7 @@ fn main() -> Result<()> {
     } else {
         capsem_core::terminal::SessionTerminal::new(capsem_proto::TERMINAL_SUBSCRIBER_UPDATES)
     };
+    host_folders.verify()?;
     let (vm, vsock_rx, sm) = prepared_vm.boot()?;
 
     // Delete checkpoint file if we just restored from it, so we don't accidentally suspend on normal shutdown

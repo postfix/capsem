@@ -23,6 +23,7 @@ pub mod framing;
 pub mod gateway_grant;
 pub mod guest_env;
 pub mod handshake;
+pub mod host_mounts;
 pub mod host_session;
 pub mod ipc;
 pub mod ledger;

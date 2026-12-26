@@ -400,13 +400,9 @@ impl ContainedDir {
         Ok(metadata.permissions().mode() & 0o7777)
     }
 
-    /// Change one entry's permission bits below this open directory.
-    ///
-    /// Every parent component is opened without following links and the final
-    /// operation uses `AT_SYMLINK_NOFOLLOW`, so a guest cannot redirect a
-    /// metadata request outside the share between validation and mutation.
-    /// An empty relative path names this directory itself.
-    pub fn set_relative_mode(&self, rel: &Path, mode: u32) -> io::Result<()> {
+    /// The held parent of `rel`'s last name, every component opened without
+    /// following links. `None` for an empty path, which names this directory.
+    fn relative_parent<'a>(&self, rel: &'a Path) -> io::Result<Option<(Self, &'a OsStr)>> {
         let names = rel
             .components()
             .map(|component| match component {
@@ -418,21 +414,59 @@ impl ContainedDir {
             })
             .collect::<io::Result<Vec<_>>>()?;
         let Some((name, parents)) = names.split_last() else {
-            return fchmod(self.fd.as_raw_fd(), permission_mode(mode)).map_err(Into::into);
+            return Ok(None);
         };
         let mut parent = self.try_clone()?;
         for component in parents {
             parent = parent.descend(component)?;
         }
-        if parent.entry_kind(name)? == Some(EntryKind::Other) {
+        Ok(Some((parent, name)))
+    }
+
+    /// Change one entry's permission bits below this open directory.
+    ///
+    /// Every parent component is opened without following links and the final
+    /// operation uses `AT_SYMLINK_NOFOLLOW`, so a guest cannot redirect a
+    /// metadata request outside the share between validation and mutation.
+    /// An empty relative path names this directory itself.
+    pub fn set_relative_mode(&self, rel: &Path, mode: u32) -> io::Result<()> {
+        let Some((parent, name)) = self.relative_parent(rel)? else {
+            return fchmod(self.fd.as_raw_fd(), permission_mode(mode)).map_err(Into::into);
+        };
+        parent.require_file_or_directory(name)?;
+        parent.chmod_child(name, mode)
+    }
+
+    /// [`Self::set_relative_mode`] with a mask chosen by what the entry is:
+    /// `folder_mask` for a folder and `other_mask` for anything else, including
+    /// a folder that cannot be opened. A folder is changed through the
+    /// descriptor that proved it is one, so swapping the entry cannot give a
+    /// file a bit that only a folder may keep.
+    pub fn set_relative_mode_masked(&self, rel: &Path, mode: u32, folder_mask: u32, other_mask: u32) -> io::Result<()> {
+        let Some((parent, name)) = self.relative_parent(rel)? else {
+            return fchmod(self.fd.as_raw_fd(), permission_mode(mode & folder_mask)).map_err(Into::into);
+        };
+        parent.require_file_or_directory(name)?;
+        match parent.descend(name) {
+            Ok(folder) => fchmod(folder.fd.as_raw_fd(), permission_mode(mode & folder_mask)).map_err(Into::into),
+            Err(_) => parent.chmod_child(name, mode & other_mask),
+        }
+    }
+
+    fn require_file_or_directory(&self, name: &OsStr) -> io::Result<()> {
+        if self.entry_kind(name)? == Some(EntryKind::Other) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!("{} is not a file or directory", Path::new(name).display()),
             ));
         }
+        Ok(())
+    }
+
+    fn chmod_child(&self, name: &OsStr, mode: u32) -> io::Result<()> {
         fchmodat(
-            Some(parent.fd.as_raw_fd()),
-            *name,
+            Some(self.fd.as_raw_fd()),
+            name,
             permission_mode(mode),
             FchmodatFlags::NoFollowSymlink,
         )
@@ -447,26 +481,12 @@ impl ContainedDir {
     pub fn set_relative_times(&self, rel: &Path, atime: FileTimeSpec, mtime: FileTimeSpec) -> io::Result<()> {
         let atime = atime.to_time_spec()?;
         let mtime = mtime.to_time_spec()?;
-        let names = rel
-            .components()
-            .map(|component| match component {
-                Component::Normal(name) => Ok(name),
-                _ => Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("relative path may only contain plain names: {}", rel.display()),
-                )),
-            })
-            .collect::<io::Result<Vec<_>>>()?;
-        let Some((name, parents)) = names.split_last() else {
+        let Some((parent, name)) = self.relative_parent(rel)? else {
             return futimens(self.fd.as_raw_fd(), &atime, &mtime).map_err(Into::into);
         };
-        let mut parent = self.try_clone()?;
-        for component in parents {
-            parent = parent.descend(component)?;
-        }
         utimensat(
             Some(parent.fd.as_raw_fd()),
-            *name,
+            name,
             &atime,
             &mtime,
             UtimensatFlags::NoFollowSymlink,

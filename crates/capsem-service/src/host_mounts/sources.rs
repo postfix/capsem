@@ -58,7 +58,11 @@ pub(crate) struct Rules {
 
 /// Open the folder a mount names. At create the path is resolved first. At a
 /// later start the stored path must still be that folder, without any link.
-pub(crate) fn open_source(source: &str, writable: bool, stored: bool) -> Result<(String, Folder), AppError> {
+pub(crate) fn open_source(
+    source: &str,
+    writable: bool,
+    stored: bool,
+) -> Result<(String, Folder, ContainedDir), AppError> {
     let missing = |error: io::Error| {
         if stored {
             AppError::new(
@@ -84,9 +88,8 @@ pub(crate) fn open_source(source: &str, writable: bool, stored: bool) -> Result<
             ))
         })?
         .to_owned();
-    let metadata = ContainedDir::open_root_no_follow(&canonical)
-        .and_then(|directory| directory.metadata())
-        .map_err(missing)?;
+    let directory = ContainedDir::open_root_no_follow(&canonical).map_err(missing)?;
+    let metadata = directory.metadata().map_err(missing)?;
     if metadata.uid() != capsem_foundation::unix::process::current_uid() {
         return Err(refused(format!("mount source {text:?} is not owned by you")));
     }
@@ -99,7 +102,7 @@ pub(crate) fn open_source(source: &str, writable: bool, stored: bool) -> Result<
         parents,
         writable,
     };
-    Ok((text, folder))
+    Ok((text, folder, directory))
 }
 
 impl Rules {
