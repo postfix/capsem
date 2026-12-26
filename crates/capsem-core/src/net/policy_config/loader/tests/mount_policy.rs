@@ -42,6 +42,13 @@ impl Environment {
             _lock: lock,
         }
     }
+
+    /// The standard corporate paths: nothing names one.
+    pub(super) fn unnamed(home: &Path) -> Self {
+        let environment = Self::new(home, Path::new("unused"));
+        std::env::remove_var("CAPSEM_CORP_CONFIG");
+        environment
+    }
 }
 
 impl Drop for Environment {

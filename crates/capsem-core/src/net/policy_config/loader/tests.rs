@@ -3,6 +3,7 @@ use std::collections::HashMap;
 mod catalog_sources;
 mod corp_rule_files;
 mod mount_policy;
+mod unreachable;
 
 #[test]
 fn local_settings_reject_authored_profile_rules_without_rewriting_them() {

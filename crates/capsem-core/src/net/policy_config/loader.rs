@@ -25,7 +25,11 @@ pub fn settings_config_path() -> Option<std::path::PathBuf> {
 /// CAPSEM_CORP_CONFIG env var overrides both (exclusive).
 pub fn corp_config_paths() -> Vec<std::path::PathBuf> {
     let (candidates, named) = corp_config_candidates();
-    candidates.into_iter().filter(|path| named || path.exists()).collect()
+    // One that cannot be reached stays in the list, so loading it fails.
+    candidates
+        .into_iter()
+        .filter(|path| named || !matches!(file_present(path), Ok(false)))
+        .collect()
 }
 
 /// Every place a corporate file is looked for, and whether
@@ -64,9 +68,36 @@ pub fn load_settings_document(path: &Path) -> Result<Option<SettingsFile>, Strin
 fn read_settings_content(path: &Path) -> Result<Option<String>, String> {
     match std::fs::read_to_string(path) {
         Ok(content) => Ok(Some(content)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => file_present(path)
+            .map(|_| None)
+            .map_err(|e| format!("failed to read {}: {}", path.display(), e)),
         Err(e) => Err(format!("failed to read {}: {}", path.display(), e)),
     }
+}
+
+/// Whether there is a file at `path`. Absent means nothing is there: a link
+/// to nothing, on the path or above it, or a folder that cannot be searched
+/// leaves that unknown, which is an error.
+fn file_present(path: &Path) -> std::io::Result<bool> {
+    let missing = |error: &std::io::Error| error.kind() == std::io::ErrorKind::NotFound;
+    match std::fs::metadata(path) {
+        Ok(_) => return Ok(true),
+        Err(error) if !missing(&error) => return Err(error),
+        Err(_) => {}
+    }
+    for entry in path.ancestors() {
+        match std::fs::symlink_metadata(entry) {
+            Ok(found) => {
+                if found.is_symlink() {
+                    std::fs::metadata(entry)?;
+                }
+                break;
+            }
+            Err(error) if !missing(&error) => return Err(error),
+            Err(_) => {}
+        }
+    }
+    Ok(false)
 }
 
 fn parse_settings_document(path: &Path, content: &str) -> Result<SettingsFile, String> {
@@ -465,12 +496,12 @@ fn present_files(candidates: &[PathBuf], required: bool) -> Result<Vec<PathBuf>,
     let mut present = Vec::new();
     for path in candidates {
         let refused = |error: std::io::Error| format!("cannot read policy file {}: {error}", path.display());
-        match std::fs::symlink_metadata(path) {
-            Err(error) if !required && error.kind() == std::io::ErrorKind::NotFound => continue,
-            found => found.map_err(refused)?,
-        };
-        // A link to nothing would otherwise read as no file at all.
-        std::fs::metadata(path).map_err(refused)?;
+        if !file_present(path).map_err(refused)? {
+            if required {
+                return Err(refused(std::io::ErrorKind::NotFound.into()));
+            }
+            continue;
+        }
         present.push(path.clone());
     }
     Ok(present)
