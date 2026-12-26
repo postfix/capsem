@@ -157,6 +157,8 @@ pub enum ManagedSessionErrorCode {
     DuplicateRequest,
     Expired,
     CreationFailed,
+    /// The request's host folder mounts were refused before anything started.
+    MountRefused,
     CleanupFailed,
     RecoveryPending,
     StoreUnavailable,

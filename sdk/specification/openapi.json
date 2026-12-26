@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Capsem Gateway",
-    "version": "3.6.0"
+    "version": "3.7.0"
   },
   "paths": {
     "/agent-access": {
@@ -6889,6 +6889,13 @@
                 "description": "Access to a private registry, used for this pull only and never stored."
               }
             ]
+          },
+          "workdir": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Absolute directory in the container where the workload starts, in place\nof the image's own. It must exist when the workload starts."
           }
         }
       },
@@ -11016,6 +11023,29 @@
           }
         }
       },
+      "HostMount": {
+        "type": "object",
+        "description": "One host folder shown inside the VM's workload.",
+        "required": [
+          "source",
+          "target"
+        ],
+        "properties": {
+          "read_only": {
+            "type": "boolean",
+            "description": "The guest cannot write to the folder."
+          },
+          "source": {
+            "type": "string",
+            "description": "Absolute path of the folder on the host."
+          },
+          "target": {
+            "type": "string",
+            "description": "Absolute path at which the workload sees it."
+          }
+        },
+        "additionalProperties": false
+      },
       "HostTriageResponse": {
         "type": "object",
         "required": [
@@ -12239,6 +12269,7 @@
           "duplicate_request",
           "expired",
           "creation_failed",
+          "mount_refused",
           "cleanup_failed",
           "recovery_pending",
           "store_unavailable"
@@ -13456,6 +13487,13 @@
               }
             ]
           },
+          "mounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostMount"
+            },
+            "description": "Host folders shared with the image workload, four at most. Only the\noperator may request them."
+          },
           "name": {
             "type": [
               "string",
@@ -13524,6 +13562,13 @@
           },
           "status": {
             "$ref": "#/components/schemas/VmLifecycleState"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Consequences of the request the operator should know about."
           }
         }
       },
@@ -14463,6 +14508,13 @@
             ],
             "format": "int64",
             "minimum": 0
+          },
+          "mounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/HostMount"
+            },
+            "description": "Host folders shared with this VM."
           },
           "name": {
             "type": [

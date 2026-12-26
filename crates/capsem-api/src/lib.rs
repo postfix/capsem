@@ -82,6 +82,8 @@ mod diagnostics;
 pub use diagnostics::*;
 mod mcp;
 pub use mcp::*;
+mod mounts;
+pub use mounts::*;
 
 #[cfg(test)]
 mod tests;

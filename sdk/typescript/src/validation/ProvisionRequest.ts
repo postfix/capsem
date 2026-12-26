@@ -4,6 +4,7 @@ import {z} from "zod";
 import type {ProvisionRequest} from "../models/ProvisionRequest.js";
 import {ContainerSpecSchema} from "./ContainerSpec.js";
 import {EnvironmentRevisionReferenceSchema} from "./EnvironmentRevisionReference.js";
+import {HostMountSchema} from "./HostMount.js";
 import {ManagedSessionCreateSchema} from "./ManagedSessionCreate.js";
 import {VmLifecycleSelectionSchema} from "./VmLifecycleSelection.js";
 
@@ -18,6 +19,7 @@ export const ProvisionRequestSchema: z.ZodType<ProvisionRequest> = z.strictObjec
   "from": z.string().nullable().exactOptional(),
   "labels": z.record(z.string(), z.string()).nullable().exactOptional(),
   "managed": z.union([z.null(), z.lazy(() => ManagedSessionCreateSchema)]).exactOptional(),
+  "mounts": z.array(z.lazy(() => HostMountSchema)).exactOptional(),
   "name": z.string().nullable().exactOptional(),
   "networks": z.array(z.string()).exactOptional(),
   "persistent": z.boolean().exactOptional(),

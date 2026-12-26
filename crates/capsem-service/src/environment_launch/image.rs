@@ -137,6 +137,7 @@ pub(crate) async fn prepare_image(state: &Arc<ServiceState>, id: &str, attach: b
         env: variables,
         registry: None,
         attach,
+        workdir: None,
     };
     crate::container_setup::start_selected(state, id.to_owned(), spec, selected);
     Ok(true)

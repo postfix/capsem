@@ -2,6 +2,7 @@
 
 import type { BrowserRequest } from "./BrowserRequest.js";
 import type { CostCoverage } from "./CostCoverage.js";
+import type { HostMount } from "./HostMount.js";
 import type { ImageApp } from "./ImageApp.js";
 import type { SandboxEnvironment } from "./SandboxEnvironment.js";
 import type { SessionDbStatus } from "./SessionDbStatus.js";
@@ -32,6 +33,7 @@ export interface SandboxInfo {
   "labels"?: Record<string, string> | null;
   "last_error"?: string | null;
   "model_call_count"?: number | null;
+  "mounts"?: Array<HostMount>;
   "name"?: string | null;
   "network"?: null | VmNetworkInfo;
   "pending_approval_count"?: number;

@@ -25,6 +25,7 @@ fn create_environment(request: &ProvisionRequest) -> Result<&EnvironmentRevision
         expected_source,
         networks,
         container,
+        mounts,
         managed,
         labels,
     } = request;
@@ -40,6 +41,7 @@ fn create_environment(request: &ProvisionRequest) -> Result<&EnvironmentRevision
             ("expected_source", expected_source.is_some()),
             ("networks", !networks.is_empty()),
             ("container", container.is_some()),
+            ("mounts", !mounts.is_empty()),
             ("managed", managed.is_some()),
             ("labels", labels.is_some()),
         ],

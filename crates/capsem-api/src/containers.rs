@@ -28,6 +28,21 @@ pub struct ContainerSpec {
     /// attached, instead of starting it detached.
     #[serde(default)]
     pub attach: bool,
+    /// Absolute directory in the container where the workload starts, in place
+    /// of the image's own. It must exist when the workload starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workdir: Option<String>,
+}
+
+impl ContainerSpec {
+    pub(crate) fn validate_workdir(&self) -> Result<(), &'static str> {
+        match &self.workdir {
+            Some(workdir) if !crate::mounts::is_normalized_path(workdir) => {
+                Err("workdir must be an absolute normalized path without `..`")
+            }
+            _ => Ok(()),
+        }
+    }
 }
 
 impl fmt::Debug for ContainerSpec {
@@ -38,6 +53,7 @@ impl fmt::Debug for ContainerSpec {
             .field("env", &self.env.keys().collect::<Vec<_>>())
             .field("registry", &self.registry)
             .field("attach", &self.attach)
+            .field("workdir", &self.workdir)
             .finish()
     }
 }

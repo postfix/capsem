@@ -2,6 +2,7 @@
 
 import type { ContainerSpec } from "./ContainerSpec.js";
 import type { EnvironmentRevisionReference } from "./EnvironmentRevisionReference.js";
+import type { HostMount } from "./HostMount.js";
 import type { ManagedSessionCreate } from "./ManagedSessionCreate.js";
 import type { VmLifecycleSelection } from "./VmLifecycleSelection.js";
 
@@ -16,6 +17,7 @@ export interface ProvisionRequest {
   "from"?: string | null;
   "labels"?: Record<string, string> | null;
   "managed"?: null | ManagedSessionCreate;
+  "mounts"?: Array<HostMount>;
   "name"?: string | null;
   "networks"?: Array<string>;
   "persistent"?: boolean;

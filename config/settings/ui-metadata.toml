@@ -585,6 +585,21 @@ default = 10
 min = 1
 max = 300
 
+# -- VM > Host folder mounts --------------------------------------------------
+
+[settings.vm.mounts]
+name = "Host folder mounts"
+description = "Folders on this computer shared with a VM"
+
+[settings.vm.mounts.access]
+name = "Mount access"
+description = "Whether VMs may mount host folders: allowed, only read-only, or forbidden."
+type = "text"
+default = "allowed"
+
+[settings.vm.mounts.access.meta]
+choices = ["allowed", "read_only", "forbidden"]
+
 # -- Appearance --------------------------------------------------------------
 
 [settings.appearance]

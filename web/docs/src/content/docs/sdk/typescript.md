@@ -1821,6 +1821,12 @@ export declare const HostLogSourceSchema: z.ZodType<HostLogSource>;
 export declare const HostLogsResponseSchema: z.ZodType<HostLogsResponse>;
 ```
 
+## validation/HostMount
+
+```ts
+export declare const HostMountSchema: z.ZodType<HostMount>;
+```
+
 ## validation/HostTriageResponse
 
 ```ts
@@ -3735,6 +3741,7 @@ export interface ContainerSpec {
     "env"?: Record<string, string>;
     "image": string;
     "registry"?: null | RegistryAccess;
+    "workdir"?: string | null;
 }
 ```
 
@@ -5491,6 +5498,16 @@ export interface HostLogsResponse {
 }
 ```
 
+## models/HostMount
+
+```ts
+export interface HostMount {
+    "read_only"?: boolean;
+    "source": string;
+    "target": string;
+}
+```
+
 ## models/HostTriageResponse
 
 ```ts
@@ -6004,6 +6021,7 @@ export declare enum ManagedSessionErrorCode {
     DUPLICATE_REQUEST = "duplicate_request",
     EXPIRED = "expired",
     CREATION_FAILED = "creation_failed",
+    MOUNT_REFUSED = "mount_refused",
     CLEANUP_FAILED = "cleanup_failed",
     RECOVERY_PENDING = "recovery_pending",
     STORE_UNAVAILABLE = "store_unavailable"
@@ -6633,6 +6651,7 @@ export interface ProvisionRequest {
     "from"?: string | null;
     "labels"?: Record<string, string> | null;
     "managed"?: null | ManagedSessionCreate;
+    "mounts"?: Array<HostMount>;
     "name"?: string | null;
     "networks"?: Array<string>;
     "persistent"?: boolean;
@@ -6651,6 +6670,7 @@ export interface ProvisionResponse {
     "ownership"?: null | ManagedSessionOwnership;
     "persistent"?: boolean;
     "status": VmLifecycleState;
+    "warnings"?: Array<string>;
 }
 ```
 
@@ -7030,6 +7050,7 @@ export interface SandboxInfo {
     "labels"?: Record<string, string> | null;
     "last_error"?: string | null;
     "model_call_count"?: number | null;
+    "mounts"?: Array<HostMount>;
     "name"?: string | null;
     "network"?: null | VmNetworkInfo;
     "pending_approval_count"?: number;

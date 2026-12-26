@@ -4,6 +4,7 @@ import {z} from "zod";
 import type {SandboxInfo} from "../models/SandboxInfo.js";
 import {BrowserRequestSchema} from "./BrowserRequest.js";
 import {CostCoverageSchema} from "./CostCoverage.js";
+import {HostMountSchema} from "./HostMount.js";
 import {ImageAppSchema} from "./ImageApp.js";
 import {SandboxEnvironmentSchema} from "./SandboxEnvironment.js";
 import {SessionDbStatusSchema} from "./SessionDbStatus.js";
@@ -34,6 +35,7 @@ export const SandboxInfoSchema: z.ZodType<SandboxInfo> = z.object({
   "labels": z.record(z.string(), z.string()).nullable().exactOptional(),
   "last_error": z.string().nullable().exactOptional(),
   "model_call_count": z.int().min(0).nullable().exactOptional(),
+  "mounts": z.array(z.lazy(() => HostMountSchema)).exactOptional(),
   "name": z.string().nullable().exactOptional(),
   "network": z.union([z.null(), z.lazy(() => VmNetworkInfoSchema)]).exactOptional(),
   "pending_approval_count": z.int().min(0).exactOptional(),

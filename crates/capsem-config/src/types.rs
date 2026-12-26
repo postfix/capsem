@@ -103,6 +103,15 @@ pub enum McpToolOrigin {
     InVm,
 }
 
+/// Whether VMs may mount host folders (`vm.mounts.access`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum MountAccess {
+    Allowed,
+    ReadOnly,
+    Forbidden,
+}
+
 /// A setting value (untagged for clean TOML serialization).
 ///
 /// Variant order matters: `#[serde(untagged)]` tries variants top-to-bottom.

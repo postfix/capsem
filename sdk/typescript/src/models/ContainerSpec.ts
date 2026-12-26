@@ -8,4 +8,5 @@ export interface ContainerSpec {
   "env"?: Record<string, string>;
   "image": string;
   "registry"?: null | RegistryAccess;
+  "workdir"?: string | null;
 }

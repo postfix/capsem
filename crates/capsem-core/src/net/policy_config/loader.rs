@@ -1,9 +1,12 @@
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use serde::de::value::StrDeserializer;
+use serde::Deserialize;
 
 use super::{
-    is_setting_corp_locked, validate_settings_toml_contract, validate_stored_setting_contract, SettingValue,
-    SettingsFile,
+    is_setting_corp_locked, validate_settings_toml_contract, validate_stored_setting_contract, MountAccess,
+    SettingValue, SettingsFile,
 };
 
 // ---------------------------------------------------------------------------
@@ -21,22 +24,21 @@ pub fn settings_config_path() -> Option<std::path::PathBuf> {
 /// ~/.capsem/corp.toml (user-level, CLI-provisioned) is fallback.
 /// CAPSEM_CORP_CONFIG env var overrides both (exclusive).
 pub fn corp_config_paths() -> Vec<std::path::PathBuf> {
-    let mut paths = vec![];
-    if let Ok(path) = std::env::var("CAPSEM_CORP_CONFIG") {
-        paths.push(std::path::PathBuf::from(path));
-        return paths; // env override is exclusive
+    let (candidates, named) = corp_config_candidates();
+    candidates.into_iter().filter(|path| named || path.exists()).collect()
+}
+
+/// Every place a corporate file is looked for, and whether
+/// `CAPSEM_CORP_CONFIG` named the only one.
+fn corp_config_candidates() -> (Vec<PathBuf>, bool) {
+    if let Some(path) = std::env::var_os("CAPSEM_CORP_CONFIG") {
+        return (vec![path.into()], true);
     }
-    let system = std::path::PathBuf::from("/etc/capsem/corp.toml");
-    if system.exists() {
-        paths.push(system);
-    }
+    let mut paths = vec![PathBuf::from("/etc/capsem/corp.toml")];
     if let Some(capsem_home) = capsem_foundation::paths::capsem_home_opt() {
-        let user_corp = capsem_home.join("corp.toml");
-        if user_corp.exists() {
-            paths.push(user_corp);
-        }
+        paths.push(capsem_home.join("corp.toml"));
     }
-    paths
+    (paths, false)
 }
 
 /// Load a settings file from disk. Returns empty SettingsFile if file missing.
@@ -378,6 +380,91 @@ fn managed_session_policy_from_paths(
         }
     }
     capsem_config::ManagedSessionPolicy::resolve(user.as_ref(), corp.as_ref())
+}
+
+const MOUNT_ACCESS_SETTING: &str = "vm.mounts.access";
+
+/// Whether VMs may mount host folders. The display loaders read a broken or
+/// hidden file as empty, which would allow mounts, so every such case is an
+/// error here and the request must be refused.
+pub fn load_mount_access() -> Result<MountAccess, String> {
+    let (settings, corp) = present_policy_files()?;
+    mount_access_from_paths(settings.as_deref(), &corp)
+}
+
+fn mount_access_from_paths(settings: Option<&Path>, corp_paths: &[PathBuf]) -> Result<MountAccess, String> {
+    let (user, corp) = policy_files_from_paths(settings, corp_paths)?;
+    let value = match corp
+        .settings
+        .get(MOUNT_ACCESS_SETTING)
+        .or_else(|| user.settings.get(MOUNT_ACCESS_SETTING))
+    {
+        Some(entry) => entry.value.clone(),
+        None => {
+            super::settings_metadata::setting_definitions()
+                .into_iter()
+                .find(|definition| definition.id == MOUNT_ACCESS_SETTING)
+                .ok_or_else(|| format!("{MOUNT_ACCESS_SETTING} has no built-in definition"))?
+                .default_value
+        }
+    };
+    value
+        .as_text()
+        .and_then(|text| MountAccess::deserialize(StrDeserializer::<serde::de::value::Error>::new(text)).ok())
+        .ok_or_else(|| format!("{MOUNT_ACCESS_SETTING} has an unknown value: {value:?}"))
+}
+
+/// Every file that defines Capsem's rules: the user's settings, each active
+/// corporate file, and the enforcement and Sigma rule files each of them names,
+/// resolved against that file's folder. Links are not resolved, and a named
+/// rule file need not exist.
+pub fn policy_file_paths() -> Result<Vec<PathBuf>, String> {
+    let (settings, corp) = present_policy_files()?;
+    policy_file_paths_from(settings.as_deref(), &corp)
+}
+
+fn policy_file_paths_from(settings: Option<&Path>, corp_paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+    let mut listed = Vec::new();
+    // Each document as written: the merged policy keeps only the first
+    // reference to a rule file.
+    for path in settings.into_iter().chain(corp_paths.iter().map(PathBuf::as_path)) {
+        let document =
+            load_settings_document(path)?.ok_or_else(|| format!("policy file {} does not exist", path.display()))?;
+        listed.push(path.to_path_buf());
+        let rules = [document.rule_files.enforcement, document.rule_files.sigma];
+        listed.extend(
+            rules
+                .into_iter()
+                .flatten()
+                .map(|rule| resolve_rule_file_path(path, &rule)),
+        );
+    }
+    Ok(listed)
+}
+
+/// The user's settings file, if there is one, and the corporate files.
+fn present_policy_files() -> Result<(Option<PathBuf>, Vec<PathBuf>), String> {
+    let settings = settings_config_path().ok_or("cannot tell which policy files apply: there is no Capsem home")?;
+    let settings = present_files(&[settings], false)?.pop();
+    let (candidates, named) = corp_config_candidates();
+    Ok((settings, present_files(&candidates, named)?))
+}
+
+/// The candidates that exist. One whose presence cannot be told is an error,
+/// and so is a missing one when `required`.
+fn present_files(candidates: &[PathBuf], required: bool) -> Result<Vec<PathBuf>, String> {
+    let mut present = Vec::new();
+    for path in candidates {
+        let refused = |error: std::io::Error| format!("cannot read policy file {}: {error}", path.display());
+        match std::fs::symlink_metadata(path) {
+            Err(error) if !required && error.kind() == std::io::ErrorKind::NotFound => continue,
+            found => found.map_err(refused)?,
+        };
+        // A link to nothing would otherwise read as no file at all.
+        std::fs::metadata(path).map_err(refused)?;
+        present.push(path.clone());
+    }
+    Ok(present)
 }
 
 /// Enforcement-only corporate reads. Local UI/user settings do not select

@@ -78,6 +78,10 @@ pub struct ProvisionRequest {
     /// OCI image the service pulls, stages and starts as this VM's workload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container: Option<crate::ContainerSpec>,
+    /// Host folders shared with the image workload, four at most. Only the
+    /// operator may request them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<crate::HostMount>,
     /// Optional finite ownership for an unnamed ephemeral SDK session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub managed: Option<crate::ManagedSessionCreate>,
@@ -105,6 +109,14 @@ impl ProvisionRequest {
             if self.env.is_some() || self.container.is_some() {
                 return Err("a saved environment cannot be combined with inline variables or container overrides");
             }
+        }
+        if let Some(container) = &self.container {
+            container.validate_workdir()?;
+        }
+        // A saved environment or a source VM may bring the image; only the
+        // service can tell, after loading them.
+        if !self.mounts.is_empty() && self.container.is_none() && self.environment.is_none() && self.from.is_none() {
+            return Err("a mount needs an image workload: add an image, a saved environment with one, or a source VM");
         }
         Ok(())
     }
@@ -152,6 +164,9 @@ pub struct ProvisionResponse {
     pub available_actions: Vec<VmAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ownership: Option<crate::ManagedSessionOwnership>,
+    /// Consequences of the request the operator should know about.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 impl ProvisionResponse {
@@ -171,6 +186,7 @@ impl ProvisionResponse {
             can_resume,
             available_actions,
             ownership: None,
+            warnings: Vec::new(),
         }
     }
 }
@@ -370,6 +386,9 @@ pub struct SandboxInfo {
     /// VM, e.g. a pinned boot asset that is no longer installed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resume_blocked_reason: Option<String>,
+    /// Host folders shared with this VM.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mounts: Vec<crate::HostMount>,
     pub available_actions: Vec<VmAction>,
 }
 
@@ -416,6 +435,7 @@ impl SandboxInfo {
             last_error: None,
             can_resume: false,
             resume_blocked_reason: None,
+            mounts: Vec::new(),
             available_actions,
         }
     }

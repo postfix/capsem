@@ -11,7 +11,7 @@ from .vm_lifecycle_state import VmLifecycleState
 
 
 class ProvisionResponse(Model):
-    nonnullable_optional = frozenset(['can_resume', 'persistent'])
+    nonnullable_optional = frozenset(['can_resume', 'persistent', 'warnings'])
     available_actions: list[VmAction]
     can_resume: StrictBool | None = None
     id: StrictStr
@@ -19,3 +19,4 @@ class ProvisionResponse(Model):
     ownership: ManagedSessionOwnership | None = None
     persistent: StrictBool | None = None
     status: VmLifecycleState
+    warnings: list[StrictStr] | None = None

@@ -15,3 +15,4 @@ class ContainerSpec(Model):
     env: dict[str, StrictStr] | None = None
     image: StrictStr
     registry: RegistryAccess | None = None
+    workdir: StrictStr | None = None

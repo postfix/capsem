@@ -54,6 +54,11 @@ fn sample(schema: &Value, full: bool) -> Value {
         "array" if full && schema["items"]["type"] == "string" => {
             json!([sample(&schema["items"], full)])
         }
+        // An empty mount list is omitted on the wire, so the full fixture
+        // needs one for it to cross the HTTP boundary.
+        "array" if full && schema["items"]["$ref"] == "#/components/schemas/HostMount" => {
+            json!([sample(&schema["items"], full)])
+        }
         "array" => json!([]), // Recursive file children remain bounded.
         "string" if schema["enum"].is_array() => schema["enum"][0].clone(),
         "string" if schema["format"] == "ipv4" => json!("10.128.0.2"),

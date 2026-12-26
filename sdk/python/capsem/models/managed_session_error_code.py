@@ -12,6 +12,7 @@ class ManagedSessionErrorCode(StrEnum):
     DUPLICATE_REQUEST = 'duplicate_request'
     EXPIRED = 'expired'
     CREATION_FAILED = 'creation_failed'
+    MOUNT_REFUSED = 'mount_refused'
     CLEANUP_FAILED = 'cleanup_failed'
     RECOVERY_PENDING = 'recovery_pending'
     STORE_UNAVAILABLE = 'store_unavailable'

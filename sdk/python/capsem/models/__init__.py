@@ -103,8 +103,8 @@ from ._part081 import ExposureAccess, ExposureInfo, ExposureListResponse, Exposu
 from ._part082 import ExposureTarget, FileActionCount, FileEntryType, FileEvent, FileEventAction
 from ._part083 import FileListEntry, FileListResponse, ForkRequest, ForkResponse, GrantState
 from ._part084 import HistoryDetails, HistoryEntry, HistoryLayer, HistoryLayerFilter
-from ._part085 import HistoryResponse, HostLogSource, HostLogsResponse, HostTriageResponse
-from ._part086 import HttpCredentialPlacement, HttpCredentialPlacementHeader
+from ._part085 import HistoryResponse, HostLogSource, HostLogsResponse, HostMount
+from ._part086 import HostTriageResponse, HttpCredentialPlacement, HttpCredentialPlacementHeader
 from ._part087 import HttpCredentialPlacementQuery, HttpEvent, HypervisorInfo, ImageApp
 from ._part088 import ImageCacheState, ImageDownloadPhase, ImageDownloadProgress, ImageEvidence
 from ._part089 import ImageEvidenceKind, ImageInfo, ImageInterface, ImageInventoryResponse
@@ -244,7 +244,7 @@ __all__ = [
     'ExecRequest', 'ExecResponse', 'ExecSource', 'ExecTarget', 'ExposureAccess', 'ExposureInfo', 'ExposureListResponse',
     'ExposureRequest', 'ExposureTarget', 'FileActionCount', 'FileEntryType', 'FileEvent', 'FileEventAction', 'FileListEntry',
     'FileListResponse', 'ForkRequest', 'ForkResponse', 'GrantState', 'HistoryDetails', 'HistoryEntry', 'HistoryLayer',
-    'HistoryLayerFilter', 'HistoryResponse', 'HostLogSource', 'HostLogsResponse', 'HostTriageResponse',
+    'HistoryLayerFilter', 'HistoryResponse', 'HostLogSource', 'HostLogsResponse', 'HostMount', 'HostTriageResponse',
     'HttpCredentialPlacement', 'HttpCredentialPlacementHeader', 'HttpCredentialPlacementQuery', 'HttpEvent', 'HypervisorInfo',
     'ImageApp', 'ImageCacheState', 'ImageDownloadPhase', 'ImageDownloadProgress', 'ImageEvidence', 'ImageEvidenceKind',
     'ImageInfo', 'ImageInterface', 'ImageInventoryResponse', 'ImageListResponse', 'ImagePackage', 'ImagePackageInventory',

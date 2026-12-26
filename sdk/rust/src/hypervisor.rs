@@ -135,6 +135,7 @@ impl Hypervisor {
                     env: options.env.unwrap_or_default().into_iter().collect(),
                     registry: options.registry.map(Into::into),
                     attach: false,
+                    workdir: None,
                 }),
             ),
             Some(_) => return Err(Error::InvalidInput("image must be a nonempty string")),

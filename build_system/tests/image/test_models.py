@@ -26,6 +26,7 @@ from capsem_builder.image.models import (
     ShellFileConfig,
     TlsConfig,
     VmEnvironmentConfig,
+    VmMountsConfig,
     VmResourcesConfig,
     WebSecurityConfig,
     WebServiceConfig,
@@ -468,6 +469,26 @@ class TestWebSecurityConfig:
         data = w.model_dump()
         x = WebSecurityConfig.model_validate(data)
         assert w == x
+
+
+# ---------------------------------------------------------------------------
+# VmMountsConfig
+# ---------------------------------------------------------------------------
+
+
+class TestVmMountsConfig:
+    def test_default_allows_mounts(self):
+        assert VmMountsConfig().access == "allowed"
+
+    @pytest.mark.parametrize("access", ["allowed", "read_only", "forbidden"])
+    def test_each_value(self, access):
+        assert VmMountsConfig(access=access).access == access
+
+    @pytest.mark.parametrize("fields", [{"access": "readonly"}, {"access": ""}, {"acces": "forbidden"}])
+    def test_unknown_value_or_key_is_refused(self, fields):
+        # A silently ignored restriction would allow mounts.
+        with pytest.raises(ValidationError):
+            VmMountsConfig.model_validate(fields)
 
 
 # ---------------------------------------------------------------------------

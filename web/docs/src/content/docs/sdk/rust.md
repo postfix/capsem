@@ -3155,7 +3155,7 @@ pub struct EventBodiesResponse {
 ## capsem_api::CONTRACT_VERSION
 
 ```rust
-pub const CONTRACT_VERSION: &str = "3.6.0";
+pub const CONTRACT_VERSION: &str = "3.7.0";
 
 // The gateway HTTP contract’s own version. It does not track the binary version: a patch release must not invalidate a checked-in specification or force every generated SDK to be regenerated, and an SDK built against the contract keeps working across binary releases. Raise it when the contract changes in a way clients must notice.
 ```
@@ -3190,6 +3190,14 @@ pub const IMAGE_PULL_TIMEOUT_SECS: u64 = _; // 900u64
 pub const MAX_EXEC_TIMEOUT_SECS: u64 = _; // 3_600u64
 
 // Longest a single exec or run command may wait for its result, in seconds.
+```
+
+## capsem_api::MAX_HOST_MOUNTS
+
+```rust
+pub const MAX_HOST_MOUNTS: usize = 4;
+
+// One VM has this many mount shares at most.
 ```
 
 ## capsem_api::MAX_REQUEST_BODY_BYTES
@@ -3787,10 +3795,13 @@ pub enum ManagedSessionErrorCode {
     DuplicateRequest,
     Expired,
     CreationFailed,
+    MountRefused,
     CleanupFailed,
     RecoveryPending,
     StoreUnavailable,
 }
+
+// The request’s host folder mounts were refused before anything started.
 ```
 
 ## capsem_api::ManagedSessionOutcome
@@ -5600,6 +5611,18 @@ pub struct EnvironmentDraft {Show 13 fields
 }
 ```
 
+## capsem_api::carried_workdir
+
+```rust
+pub fn carried_workdir(
+    workdir: Option<&str>,
+    removed: &[HostMount],
+    added: &[HostMount],
+) -> Option<String>
+
+// The start directory a VM keeps when mounts of its source are removed, and possibly new ones added: none if it was in a folder that is no longer mounted, because the agent would start in an empty folder.
+```
+
 ## capsem_api::exec_target
 
 ```rust
@@ -5633,6 +5656,14 @@ pub fn openapi() -> OpenApi
 pub fn validate_managed_request_id(value: &str) -> Result<(), &'static str>
 
 // The managed wire identity rule, shared by deserializers and SDK generation checks.
+```
+
+## capsem_api::validate_mounts
+
+```rust
+pub fn validate_mounts(mounts: &[HostMount]) -> Result<(), String>
+
+// The rules every mount of one request must pass before the host is touched.
 ```
 
 ## capsem_api::validate_name
@@ -6393,6 +6424,7 @@ pub struct ContainerSpec {
     pub env: BTreeMap<String, String>,
     pub registry: Option<RegistryAccess>,
     pub attach: bool,
+    pub workdir: Option<String>,
 }
 
 // An OCI image run as a VM’s workload. Debug shows the image and environment names only: arguments and environment values can carry secrets, and registry access always does.
@@ -6406,6 +6438,8 @@ pub struct ContainerSpec {
 // Access to a private registry, used for this pull only and never stored.
 
 // Stage the image and wait for a container stream to start the workload attached, instead of starting it detached.
+
+// Absolute directory in the container where the workload starts, in place of the image’s own. It must exist when the workload starts.
 ```
 
 ## capsem_api::ContainerStatusResponse
@@ -6951,6 +6985,24 @@ pub struct HostLogsResponse {
     pub source: HostLogSource,
     pub text: String,
 }
+```
+
+## capsem_api::HostMount
+
+```rust
+pub struct HostMount {
+    pub source: String,
+    pub target: String,
+    pub read_only: bool,
+}
+
+// One host folder shown inside the VM’s workload.
+
+// Absolute path of the folder on the host.
+
+// Absolute path at which the workload sees it.
+
+// The guest cannot write to the folder.
 ```
 
 ## capsem_api::HostTriageResponse
@@ -7717,7 +7769,7 @@ pub struct ProcessEvent {Show 13 fields
 ## capsem_api::ProvisionRequest
 
 ```rust
-pub struct ProvisionRequest {Show 14 fields
+pub struct ProvisionRequest {Show 15 fields
     pub name: Option<String>,
     pub environment: Option<EnvironmentRevisionReference>,
     pub follow_image_updates: bool,
@@ -7730,6 +7782,7 @@ pub struct ProvisionRequest {Show 14 fields
     pub expected_source: Option<VmLifecycleSelection>,
     pub networks: Vec<String>,
     pub container: Option<ContainerSpec>,
+    pub mounts: Vec<HostMount>,
     pub managed: Option<ManagedSessionCreate>,
     pub labels: Option<HashMap<String, String>>,
 }
@@ -7758,6 +7811,8 @@ pub struct ProvisionRequest {Show 14 fields
 
 // OCI image the service pulls, stages and starts as this VM’s workload.
 
+// Host folders shared with the image workload, four at most. Only the operator may request them.
+
 // Optional finite ownership for an unnamed ephemeral SDK session.
 
 // Key-value metadata labels attached to the sandbox at creation.
@@ -7776,7 +7831,10 @@ pub struct ProvisionResponse {
     pub can_resume: bool,
     pub available_actions: Vec<VmAction>,
     pub ownership: Option<ManagedSessionOwnership>,
+    pub warnings: Vec<String>,
 }
+
+// Consequences of the request the operator should know about.
 
 pub fn new(
     id: String,
@@ -7926,7 +7984,7 @@ pub struct SandboxEnvironment {
 ## capsem_api::SandboxInfo
 
 ```rust
-pub struct SandboxInfo {Show 39 fields
+pub struct SandboxInfo {Show 40 fields
     pub environment: Option<SandboxEnvironment>,
     pub app: Option<ImageApp>,
     pub pending_approval_count: u32,
@@ -7965,6 +8023,7 @@ pub struct SandboxInfo {Show 39 fields
     pub last_error: Option<String>,
     pub can_resume: bool,
     pub resume_blocked_reason: Option<String>,
+    pub mounts: Vec<HostMount>,
     pub available_actions: Vec<VmAction>,
 }
 
@@ -7987,6 +8046,8 @@ pub struct SandboxInfo {Show 39 fields
 // True only when an inactive persistent VM can be started/resumed: its pinned boot assets are installed and its shape is current.
 
 // Human-readable reason can_resume is false for an inactive persistent VM, e.g. a pinned boot asset that is no longer installed.
+
+// Host folders shared with this VM.
 
 pub fn new(
     id: String,

@@ -94,6 +94,7 @@ pub async fn invoke(hypervisor: &Hypervisor, transport: &Transport, action: &Con
                         env: Default::default(),
                         registry: None,
                         attach: false,
+                        workdir: None,
                     }),
                     ..Default::default()
                 },

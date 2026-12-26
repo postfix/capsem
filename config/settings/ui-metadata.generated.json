@@ -614,6 +614,23 @@
             "max": 300
           }
         }
+      },
+      "mounts": {
+        "name": "Host folder mounts",
+        "description": "Folders on this computer shared with a VM",
+        "access": {
+          "name": "Mount access",
+          "description": "Whether VMs may mount host folders: allowed, only read-only, or forbidden.",
+          "type": "text",
+          "default": "allowed",
+          "meta": {
+            "choices": [
+              "allowed",
+              "read_only",
+              "forbidden"
+            ]
+          }
+        }
       }
     },
     "appearance": {

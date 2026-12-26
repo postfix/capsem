@@ -162,6 +162,7 @@ async fn a_failed_container_create_discards_the_vm_and_keeps_its_ledger() {
         env: Default::default(),
         registry: None,
         attach: false,
+        workdir: None,
     };
 
     let error = tokio::time::timeout(

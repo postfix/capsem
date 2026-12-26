@@ -705,6 +705,34 @@ fn explicit_no_follow_root_refuses_final_and_ancestor_links_without_creating_pat
 }
 
 #[test]
+#[cfg(target_os = "linux")]
+fn explicit_no_follow_root_enters_a_parent_it_cannot_list() {
+    let temp = tempfile::tempdir().unwrap();
+    let parent = temp.path().canonicalize().unwrap().join("closed");
+    std::fs::create_dir_all(parent.join("shared/project")).unwrap();
+    std::fs::write(parent.join("shared/project/file"), b"content").unwrap();
+    symlink("shared", parent.join("alias")).unwrap();
+    // Search only: a test as the owner gets no help from the other bits.
+    set_mode(&parent, 0o111);
+    let listed = std::fs::read_dir(&parent).map(|_| ());
+    let opened = ContainedDir::open_root_no_follow(&parent.join("shared/project"));
+    let through_link = ContainedDir::open_root_no_follow(&parent.join("alias/project"));
+    // The last folder is still opened for reading.
+    let closed_leaf = ContainedDir::open_root_no_follow(&parent);
+    set_mode(&parent, 0o755);
+
+    if super::super::process::current_uid() != 0 {
+        assert_eq!(listed.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(closed_leaf.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    }
+    let opened = opened.unwrap();
+    assert_eq!(opened.path(), parent.join("shared/project"));
+    assert_eq!(opened.entry_kind(OsStr::new("file")).unwrap(), Some(EntryKind::File));
+    let error = through_link.unwrap_err();
+    assert!(is_symlink_refusal(&error), "{error}");
+}
+
+#[test]
 fn owned_directory_validation_does_not_require_or_create0700() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path().canonicalize().unwrap();

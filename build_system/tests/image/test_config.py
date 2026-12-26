@@ -317,6 +317,16 @@ class TestLoadGuestConfigFull:
         assert r.ram_gb == 4
         assert r.scratch_disk_size_gb == 16
 
+    def test_vm_mounts_default_without_a_file(self, guest_full):
+        assert load_guest_config(guest_full).vm_mounts.access == "allowed"
+
+    def test_vm_mounts_loaded(self, guest_full):
+        (guest_full / "config" / "vm" / "mounts.toml").write_text('[mounts]\naccess = "read_only"\n')
+        cfg = load_guest_config(guest_full)
+        assert cfg.vm_mounts.access == "read_only"
+        access = generate_defaults_json(cfg)["settings"]["vm"]["mounts"]["access"]
+        assert access["default"] == "read_only"
+
     def test_vm_environment_loaded(self, guest_full):
         cfg = load_guest_config(guest_full)
         e = cfg.vm_environment
@@ -542,6 +552,12 @@ class TestGenerateDefaultsJsonStructure:
         res = result["settings"]["vm"]["resources"]
         assert res["cpu_count"]["type"] == "number"
         assert res["cpu_count"]["default"] == 4
+
+    def test_vm_mounts_structure(self, guest_full):
+        access = generate_defaults_json(load_guest_config(guest_full))["settings"]["vm"]["mounts"]["access"]
+        assert access["type"] == "text"
+        assert access["default"] == "allowed"
+        assert access["meta"]["choices"] == ["allowed", "read_only", "forbidden"]
 
     def test_mcp_servers_stay_out_of_settings_metadata(self, guest_full):
         cfg = load_guest_config(guest_full)

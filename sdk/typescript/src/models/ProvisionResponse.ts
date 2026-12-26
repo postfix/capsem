@@ -12,4 +12,5 @@ export interface ProvisionResponse {
   "ownership"?: null | ManagedSessionOwnership;
   "persistent"?: boolean;
   "status": VmLifecycleState;
+  "warnings"?: Array<string>;
 }

@@ -377,7 +377,7 @@ fn openapi_describes_standalone_proxy_leases() {
         "heartbeatProxy"
     );
     assert_eq!(paths["/proxies/{id}/stop"]["post"]["operationId"], "stopProxy");
-    assert_eq!(crate::CONTRACT_VERSION, "3.6.0");
+    assert_eq!(crate::CONTRACT_VERSION, "3.7.0");
 }
 
 #[test]
@@ -883,4 +883,94 @@ fn lifecycle_optional_expectations_preserve_legacy_fork_and_start_bytes() {
     let wire = serde_json::to_value(start).unwrap();
     assert_eq!(wire["expected"]["generation"], serde_json::Value::Null);
     assert_eq!(wire["expected"]["running"], false);
+}
+
+fn project_mount() -> crate::HostMount {
+    crate::HostMount {
+        source: "/srv/project".into(),
+        target: "/workspace/project".into(),
+        read_only: false,
+    }
+}
+
+#[test]
+fn a_request_without_mounts_serializes_as_before() {
+    assert_eq!(
+        serde_json::to_value(ProvisionRequest::default()).unwrap(),
+        serde_json::json!({"name": null, "persistent": false})
+    );
+    let wire = serde_json::json!({"mounts": [{"source": "/srv/project", "target": "/workspace/project"}]});
+    let request: ProvisionRequest = serde_json::from_value(wire).unwrap();
+    assert_eq!(request.mounts, [project_mount()]);
+    assert_eq!(
+        serde_json::to_value(&request).unwrap()["mounts"],
+        serde_json::json!([{"source": "/srv/project", "target": "/workspace/project", "read_only": false}])
+    );
+    let unknown = serde_json::json!({"mounts": [{"source": "/a", "target": "/b", "readonly": true}]});
+    assert!(serde_json::from_value::<ProvisionRequest>(unknown).is_err());
+}
+
+#[test]
+fn a_mount_needs_an_image_workload() {
+    let bare = ProvisionRequest {
+        mounts: vec![project_mount()],
+        ..Default::default()
+    };
+    let error = bare.validate_environment().unwrap_err();
+    assert!(error.contains("image"), "{error}");
+
+    let image = ProvisionRequest {
+        container: Some(serde_json::from_value(serde_json::json!({"image": "docker://redis"})).unwrap()),
+        ..bare.clone()
+    };
+    image.validate_environment().unwrap();
+    // A saved environment and a source VM may each bring the image; the
+    // service decides that after loading them.
+    let saved = ProvisionRequest {
+        environment: Some(crate::environments::EnvironmentRevisionReference {
+            environment_id: "00000000-0000-4000-8000-000000000001".into(),
+            revision_id: "00000000-0000-4000-8000-000000000002".into(),
+        }),
+        ..bare.clone()
+    };
+    saved.validate_environment().unwrap();
+    let copied = ProvisionRequest {
+        from: Some("source".into()),
+        ..bare
+    };
+    copied.validate_environment().unwrap();
+}
+
+#[test]
+fn mount_details_and_warnings_are_omitted_when_there_are_none() {
+    let mut info = SandboxInfo::new("id".into(), 1, VmLifecycleState::Running, false);
+    assert!(serde_json::to_value(&info).unwrap().get("mounts").is_none());
+    info.mounts = vec![project_mount()];
+    assert_eq!(
+        serde_json::to_value(&info).unwrap()["mounts"][0]["source"],
+        "/srv/project"
+    );
+
+    let mut response = ProvisionResponse::new(
+        "id".into(),
+        "vm".into(),
+        VmLifecycleState::Running,
+        false,
+        false,
+        Vec::new(),
+    );
+    let wire = serde_json::to_value(&response).unwrap();
+    assert!(wire.get("warnings").is_none());
+    let read: ProvisionResponse = serde_json::from_value(wire).unwrap();
+    assert!(read.warnings.is_empty());
+    response.warnings = vec!["careful".into()];
+    assert_eq!(serde_json::to_value(&response).unwrap()["warnings"][0], "careful");
+}
+
+#[test]
+fn a_refused_mount_has_its_own_managed_error_code() {
+    assert_eq!(
+        serde_json::to_value(crate::ManagedSessionErrorCode::MountRefused).unwrap(),
+        "mount_refused"
+    );
 }

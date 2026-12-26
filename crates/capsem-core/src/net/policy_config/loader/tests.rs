@@ -1,6 +1,7 @@
 use super::*;
 use std::collections::HashMap;
 mod catalog_sources;
+mod mount_policy;
 
 #[test]
 fn local_settings_reject_authored_profile_rules_without_rewriting_them() {

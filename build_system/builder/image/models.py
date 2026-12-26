@@ -320,6 +320,15 @@ class VmResourcesConfig(BaseModel):
     disk_check_secs: int = Field(default=10, ge=1, le=300)
 
 
+class VmMountsConfig(BaseModel):
+    """Host folder mount settings from vm/mounts.toml."""
+
+    # An unknown key is refused: a misspelled restriction must not allow mounts.
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    access: Literal["allowed", "read_only", "forbidden"] = "allowed"
+
+
 class ShellFileConfig(BaseModel):
     """A shell config file (bashrc, tmux.conf)."""
 
@@ -406,3 +415,4 @@ class GuestImageConfig(BaseModel):
     web_security: WebSecurityConfig = Field(default_factory=WebSecurityConfig)
     vm_resources: VmResourcesConfig = Field(default_factory=VmResourcesConfig)
     vm_environment: VmEnvironmentConfig = Field(default_factory=VmEnvironmentConfig)
+    vm_mounts: VmMountsConfig = Field(default_factory=VmMountsConfig)

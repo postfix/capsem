@@ -8,6 +8,7 @@ from pydantic import Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from .browser_request import BrowserRequest
 from .cost_coverage import CostCoverage
+from .host_mount import HostMount
 from .image_app import ImageApp
 from .model_base import Model
 from .sandbox_environment import SandboxEnvironment
@@ -22,7 +23,7 @@ from .vm_network_info import VmNetworkInfo
 
 
 class SandboxInfo(Model):
-    nonnullable_optional = frozenset(['can_resume', 'pending_approval_count', 'persistent'])
+    nonnullable_optional = frozenset(['can_resume', 'mounts', 'pending_approval_count', 'persistent'])
     ai: VmAiInfo | None = None
     allowed_requests: Annotated[StrictInt, Field(ge=0)] | None = None
     app: ImageApp | None = None
@@ -41,6 +42,7 @@ class SandboxInfo(Model):
     labels: dict[str, StrictStr] | None = None
     last_error: StrictStr | None = None
     model_call_count: Annotated[StrictInt, Field(ge=0)] | None = None
+    mounts: list[HostMount] | None = None
     name: StrictStr | None = None
     network: VmNetworkInfo | None = None
     pending_approval_count: Annotated[StrictInt, Field(ge=0)] | None = None

@@ -17,6 +17,7 @@ from .models import (
     ImageManifestConfig,
     McpServerConfig,
     VmEnvironmentConfig,
+    VmMountsConfig,
     VmResourcesConfig,
     WebSecurityConfig,
     WebServiceConfig,
@@ -69,6 +70,14 @@ def _load_vm_resources(config_dir: Path) -> VmResourcesConfig:
     return VmResourcesConfig.model_validate(data["resources"])
 
 
+def _load_vm_mounts(config_dir: Path) -> VmMountsConfig:
+    path = config_dir / "vm" / "mounts.toml"
+    if not path.exists():
+        return VmMountsConfig()
+    data = parse_toml(path)
+    return VmMountsConfig.model_validate(data["mounts"])
+
+
 def _load_vm_environment(config_dir: Path) -> VmEnvironmentConfig:
     path = config_dir / "vm" / "environment.toml"
     if not path.exists():
@@ -109,6 +118,7 @@ def load_guest_config(guest_dir: Path) -> GuestImageConfig:
         web_security=_load_web_security(config_dir),
         vm_resources=_load_vm_resources(config_dir),
         vm_environment=_load_vm_environment(config_dir),
+        vm_mounts=_load_vm_mounts(config_dir),
     )
 
 
@@ -406,6 +416,11 @@ def generate_defaults_json(config: GuestImageConfig) -> dict:
             "disk_reserve_gb": {"name": "Disk reserve", "description": "Free space to keep on the host disk, in GB. Below it, the VM filling the disk is stopped and no new VM can start. The smaller of this and the disk reserve share applies.", "type": "number", "default": res.disk_reserve_gb, "meta": {"min": 1, "max": 1000}},
             "disk_reserve_percent": {"name": "Disk reserve share", "description": "Free space to keep on the host disk, as a percentage of its size. The smaller of this and the disk reserve applies.", "type": "number", "default": res.disk_reserve_percent, "meta": {"min": 1, "max": 50}},
             "disk_check_secs": {"name": "Disk check interval", "description": "Longest time between free-space checks, in seconds. Checks are more frequent near the reserve.", "type": "number", "default": res.disk_check_secs, "meta": {"min": 1, "max": 300}},
+        },
+        "mounts": {
+            "name": "Host folder mounts",
+            "description": "Folders on this computer shared with a VM",
+            "access": {"name": "Mount access", "description": "Whether VMs may mount host folders: allowed, only read-only, or forbidden.", "type": "text", "default": config.vm_mounts.access, "meta": {"choices": ["allowed", "read_only", "forbidden"]}},
         },
     }
 

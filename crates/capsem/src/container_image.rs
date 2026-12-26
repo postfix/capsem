@@ -91,6 +91,7 @@ impl<'a> Workload<'a> {
                 .collect(),
             registry: registry_access(self.image.registry_user.as_deref(), self.image.registry_ca.as_deref()).await?,
             attach,
+            workdir: None,
         })
     }
 }

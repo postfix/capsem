@@ -200,6 +200,18 @@ fn dir_flags() -> OFlag {
     OFlag::O_RDONLY | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC
 }
 
+/// Flags for a parent that is only traversed. Linux can hold such a directory
+/// without read permission, so one that may be entered but not listed works.
+#[cfg(target_os = "linux")]
+fn traverse_flags() -> OFlag {
+    OFlag::O_PATH | OFlag::O_DIRECTORY | OFlag::O_NOFOLLOW | OFlag::O_CLOEXEC
+}
+
+#[cfg(not(target_os = "linux"))]
+fn traverse_flags() -> OFlag {
+    dir_flags()
+}
+
 pub(super) fn permission_mode(mode: u32) -> Mode {
     let bits = mode & 0o7777;
     Mode::from_bits_truncate(permission_bits(bits))
@@ -245,24 +257,37 @@ impl ContainedDir {
     }
 
     /// Open an absolute root without following symlinks in any component.
+    /// On Linux the parents need only search permission; the root itself is
+    /// opened for reading.
     pub fn open_root_no_follow(root: &Path) -> io::Result<Self> {
         if !root.is_absolute() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "root must be absolute"));
         }
-        let mut directory = Self::open_root(Path::new("/"))?;
-        for component in root.components() {
-            match component {
-                Component::RootDir => {}
-                Component::Normal(name) => directory = directory.descend(name)?,
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidInput,
-                        "root must not traverse parents",
-                    ))
-                }
-            }
+        let names = root
+            .components()
+            .filter(|component| *component != Component::RootDir)
+            .map(|component| match component {
+                Component::Normal(name) => Ok(name),
+                _ => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "root must not traverse parents",
+                )),
+            })
+            .collect::<io::Result<Vec<_>>>()?;
+        let slash = Path::new("/");
+        let Some((last, parents)) = names.split_last() else {
+            return Self::open_root(slash);
+        };
+        // A parent's descriptor may not be listable: it serves only to open
+        // the next component and never leaves this function.
+        let mut directory = Self {
+            fd: owned(openat(None, slash, traverse_flags(), Mode::empty())?),
+            path: slash.to_path_buf(),
+        };
+        for name in parents {
+            directory = directory.descend_with(name, traverse_flags())?;
         }
-        Ok(directory)
+        directory.descend_with(last, dir_flags())
     }
 
     /// Require the held directory's expected owner and no group/other write bits.
@@ -308,8 +333,12 @@ impl ContainedDir {
 
     /// Open a child directory without following a link.
     pub fn descend(&self, name: &OsStr) -> io::Result<Self> {
+        self.descend_with(name, dir_flags())
+    }
+
+    fn descend_with(&self, name: &OsStr, flags: OFlag) -> io::Result<Self> {
         check_component(name)?;
-        let fd = match openat(Some(self.fd.as_raw_fd()), name, dir_flags(), Mode::empty()) {
+        let fd = match openat(Some(self.fd.as_raw_fd()), name, flags, Mode::empty()) {
             Ok(fd) => fd,
             Err(Errno::ENOTDIR) if self.is_symlink(name)? => return Err(Errno::ELOOP.into()),
             Err(error) => return Err(error.into()),

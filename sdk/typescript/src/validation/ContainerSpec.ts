@@ -10,4 +10,5 @@ export const ContainerSpecSchema: z.ZodType<ContainerSpec> = z.object({
   "env": z.record(z.string(), z.string()).exactOptional(),
   "image": z.string(),
   "registry": z.union([z.null(), z.lazy(() => RegistryAccessSchema)]).exactOptional(),
+  "workdir": z.string().nullable().exactOptional(),
 });

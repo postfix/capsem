@@ -511,6 +511,7 @@ fn spec(registry: Option<RegistryAccess>) -> ContainerSpec {
         env: [("MODE".to_string(), "test".to_string())].into(),
         registry,
         attach: false,
+        workdir: None,
     }
 }
 

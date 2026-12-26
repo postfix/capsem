@@ -13,6 +13,7 @@ fn private_spec() -> ContainerSpec {
             ca_pem: Some("-----BEGIN CERTIFICATE-----pem-secret".into()),
         }),
         attach: true,
+        workdir: None,
     }
 }
 
@@ -112,4 +113,43 @@ fn a_surface_appears_only_for_an_image_that_declares_one() {
         granted.surface.unwrap().exposure_id.as_deref(),
         Some("0199df26-d0f2-74f2-a304-ef67b79d1217")
     );
+}
+
+#[test]
+fn a_workdir_is_optional_on_the_wire_and_visible_in_debug() {
+    let plain: ContainerSpec = serde_json::from_value(json!({"image": "docker://redis"})).unwrap();
+    assert!(serde_json::to_value(&plain).unwrap().get("workdir").is_none());
+    let with: ContainerSpec =
+        serde_json::from_value(json!({"image": "docker://redis", "workdir": "/workspace/app"})).unwrap();
+    assert_eq!(serde_json::to_value(&with).unwrap()["workdir"], "/workspace/app");
+    assert!(format!("{with:?}").contains("/workspace/app"), "{with:?}");
+}
+
+#[test]
+fn a_workdir_is_an_absolute_normalized_path() {
+    let request = |workdir: &str| ProvisionRequest {
+        container: Some(serde_json::from_value(json!({"image": "docker://redis", "workdir": workdir})).unwrap()),
+        ..Default::default()
+    };
+    for workdir in ["/", "/workspace", "/workspace/my app", "/opt/a..b", "/tmp/x"] {
+        assert_eq!(request(workdir).validate_environment(), Ok(()), "{workdir}");
+    }
+    let too_long = format!("/{}", "a".repeat(4096));
+    for workdir in [
+        "",
+        "app",
+        "./app",
+        "//app",
+        "/app/",
+        "/app//x",
+        "/app/./x",
+        "/app/../x",
+        "/..",
+        "/a\0b",
+        "/a\nb",
+        &too_long,
+    ] {
+        let error = request(workdir).validate_environment().unwrap_err();
+        assert!(error.contains("workdir"), "{workdir:?}: {error}");
+    }
 }

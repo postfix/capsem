@@ -14,4 +14,5 @@ export const ProvisionResponseSchema: z.ZodType<ProvisionResponse> = z.object({
   "ownership": z.union([z.null(), z.lazy(() => ManagedSessionOwnershipSchema)]).exactOptional(),
   "persistent": z.boolean().exactOptional(),
   "status": z.lazy(() => VmLifecycleStateSchema),
+  "warnings": z.array(z.string()).exactOptional(),
 });

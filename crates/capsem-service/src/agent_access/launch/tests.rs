@@ -123,6 +123,7 @@ async fn launch_refuses_image_only_and_every_request_override() {
         ("expected_source", selection),
         ("networks", json!(["private"])),
         ("container", json!({"image": "docker://busybox"})),
+        ("mounts", json!([{"source": "/srv/a", "target": "/workspace/a"}])),
         (
             "managed",
             json!({"request_id": capsem_crypto::uuid_v4().to_string(), "ownership_token": "22".repeat(32)}),

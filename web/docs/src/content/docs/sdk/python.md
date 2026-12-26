@@ -962,6 +962,7 @@ class ContainerSpec(Model):
     env: dict[str, StrictStr] | None = None
     image: StrictStr
     registry: RegistryAccess | None = None
+    workdir: StrictStr | None = None
 ```
 
 ## models.ContainerState
@@ -2544,6 +2545,16 @@ class HostLogsResponse(Model):
     text: StrictStr
 ```
 
+## models.HostMount
+
+```python
+class HostMount(Model):
+    nonnullable_optional = frozenset(['read_only'])
+    read_only: StrictBool | None = None
+    source: StrictStr
+    target: StrictStr
+```
+
 ## models.HostTriageResponse
 
 ```python
@@ -3003,6 +3014,7 @@ class ManagedSessionErrorCode(StrEnum):
     DUPLICATE_REQUEST = 'duplicate_request'
     EXPIRED = 'expired'
     CREATION_FAILED = 'creation_failed'
+    MOUNT_REFUSED = 'mount_refused'
     CLEANUP_FAILED = 'cleanup_failed'
     RECOVERY_PENDING = 'recovery_pending'
     STORE_UNAVAILABLE = 'store_unavailable'
@@ -3596,7 +3608,7 @@ class ProviderRevocationState(StrEnum):
 ```python
 class ProvisionRequest(Model):
     private_input = True
-    nonnullable_optional = frozenset(['attach', 'follow_image_updates', 'networks', 'persistent'])
+    nonnullable_optional = frozenset(['attach', 'follow_image_updates', 'mounts', 'networks', 'persistent'])
     attach: StrictBool | None = None
     container: ContainerSpec | None = None
     cpus: Annotated[StrictInt, Field(ge=0)] | None = None
@@ -3607,6 +3619,7 @@ class ProvisionRequest(Model):
     from_: StrictStr | None = Field(default=None, alias='from')
     labels: dict[str, StrictStr] | None = None
     managed: ManagedSessionCreate | None = None
+    mounts: list[HostMount] | None = None
     name: StrictStr | None = None
     networks: list[StrictStr] | None = None
     persistent: StrictBool | None = None
@@ -3617,7 +3630,7 @@ class ProvisionRequest(Model):
 
 ```python
 class ProvisionResponse(Model):
-    nonnullable_optional = frozenset(['can_resume', 'persistent'])
+    nonnullable_optional = frozenset(['can_resume', 'persistent', 'warnings'])
     available_actions: list[VmAction]
     can_resume: StrictBool | None = None
     id: StrictStr
@@ -3625,6 +3638,7 @@ class ProvisionResponse(Model):
     ownership: ManagedSessionOwnership | None = None
     persistent: StrictBool | None = None
     status: VmLifecycleState
+    warnings: list[StrictStr] | None = None
 ```
 
 ## models.ProxyHeartbeatResponse
@@ -3949,7 +3963,7 @@ class SandboxEnvironment(Model):
 
 ```python
 class SandboxInfo(Model):
-    nonnullable_optional = frozenset(['can_resume', 'pending_approval_count', 'persistent'])
+    nonnullable_optional = frozenset(['can_resume', 'mounts', 'pending_approval_count', 'persistent'])
     ai: VmAiInfo | None = None
     allowed_requests: Annotated[StrictInt, Field(ge=0)] | None = None
     app: ImageApp | None = None
@@ -3968,6 +3982,7 @@ class SandboxInfo(Model):
     labels: dict[str, StrictStr] | None = None
     last_error: StrictStr | None = None
     model_call_count: Annotated[StrictInt, Field(ge=0)] | None = None
+    mounts: list[HostMount] | None = None
     name: StrictStr | None = None
     network: VmNetworkInfo | None = None
     pending_approval_count: Annotated[StrictInt, Field(ge=0)] | None = None
