@@ -14,6 +14,35 @@ pub(crate) fn isolated_test_command(program: impl AsRef<std::ffi::OsStr>) -> tok
     tokio::process::Command::from(isolated_std_test_command(program))
 }
 
+/// Run `test`, named as `module_path!()` names it, alone in a child process.
+/// `true` in the parent, which then has nothing left to do.
+///
+/// For a test that installs a policy file that does not load: the path to it is
+/// process-wide, and every test that starts a VM reads it.
+pub(crate) fn ran_in_own_process(test: &str) -> bool {
+    const MARK: &str = "CAPSEM_TEST_OWN_PROCESS";
+    let test = test.split_once("::").expect("a crate-qualified test name").1;
+    if std::env::var_os(MARK).is_some_and(|marked| marked == test) {
+        return false;
+    }
+    let mut command = isolated_std_test_command(std::env::current_exe().unwrap());
+    if let Some(temporary) = std::env::var_os("TMPDIR") {
+        command.env("TMPDIR", temporary);
+    }
+    let output = command
+        .args(["--exact", test, "--nocapture"])
+        .env(MARK, test)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success() && stdout.contains("1 passed"),
+        "{test} in its own process:\n{stdout}\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    true
+}
+
 pub(crate) fn retain_coverage_profile(command: &mut tokio::process::Command) {
     if let Some(profile) = std::env::var_os("LLVM_PROFILE_FILE") {
         command.env("LLVM_PROFILE_FILE", profile);
@@ -725,6 +754,7 @@ pub(crate) fn make_test_state_with_tempdir() -> (Arc<ServiceState>, tempfile::Te
 
 mod assets_registry;
 mod async_io_contract;
+mod corp_fail_closed;
 mod db_handle_ownership;
 mod exec_target;
 mod files_api;

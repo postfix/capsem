@@ -118,14 +118,12 @@ pub(crate) async fn apply_policy_mutation(
     let mutation_actor = actor_id.clone();
     let summary = state
         .off_worker(move |_| {
-            mutate(
-                edit,
-                &capsem_core::net::policy_config::load_corp_files(),
-                &mutation_actor,
-            )
+            // A corp file that does not load may lock what this edit changes.
+            let corp = capsem_core::net::policy_config::load_corp_policy_files()
+                .map_err(|error| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, error))?;
+            mutate(edit, &corp, &mutation_actor).map_err(bad_request)
         })
         .await?
-        .map_err(bad_request)
         .inspect_err(rejected)?;
     state.invalidate_plugin_policy_cache();
     let event = write_policy_mutation_event(state, &mutation, summary).await?;

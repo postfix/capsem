@@ -52,7 +52,7 @@ impl ServiceState {
         }
 
         self.ensure_disk_for_launch()?;
-        let vm_settings = capsem_core::net::policy_config::load_merged_vm_settings();
+        let vm_settings = capsem_core::net::policy_config::load_policy_vm_settings().map_err(anyhow::Error::msg)?;
         let max_concurrent_vms = vm_settings.max_concurrent_vms.unwrap_or(10) as usize;
 
         if !(1..=8).contains(&cpus) {
@@ -291,7 +291,7 @@ impl ServiceState {
         child_cmd.arg("--vm-name").arg(guest_name);
         crate::service_runtime::telemetry_export::grant_metric_broker(
             &mut child_cmd,
-            &capsem_core::net::policy_config::load_settings_and_corp_files().1,
+            &crate::service_runtime::telemetry_export::enforced_corp().unwrap_or_default(),
         );
 
         // Clear inherited env to prevent API key/token leakage, then

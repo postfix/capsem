@@ -689,6 +689,12 @@ fn service_pidfile_leaves_a_successors_record_intact() {
 
 #[tokio::test]
 async fn mounted_corp_routes_validate_install_report_and_reload_inline_toml() {
+    if crate::tests::ran_in_own_process(concat!(
+        module_path!(),
+        "::mounted_corp_routes_validate_install_report_and_reload_inline_toml"
+    )) {
+        return;
+    }
     let _env_lock = SETTINGS_ENV_LOCK.lock().await;
 
     let dir = tempfile::tempdir().unwrap();
@@ -769,6 +775,10 @@ sigma = "corp/detection.yaml"
     // The rule files it names are not here yet, so the policy does not load.
     let (status, refused) = route_request(app.clone(), axum::http::Method::POST, "/corp/reload", None).await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{refused}");
+    assert!(
+        refused["error"].as_str().unwrap().contains("corp/enforcement.toml"),
+        "{refused}"
+    );
 
     std::fs::create_dir(dir.path().join("corp")).unwrap();
     for name in ["enforcement.toml", "detection.yaml"] {

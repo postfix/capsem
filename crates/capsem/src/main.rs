@@ -786,10 +786,10 @@ fn should_refresh_update_cache_for_command(command: &Commands) -> bool {
     )
 }
 
+// A corp file that does not load may be the one turning updates off: off then.
 fn app_auto_update_enabled() -> bool {
-    let (user, corp) = capsem_core::net::policy_config::load_settings_and_corp_files();
-    let resolved = capsem_core::net::policy_config::resolve_settings(&user, &corp);
-    auto_update_enabled_from_resolved(&resolved)
+    capsem_core::net::policy_config::load_policy_settings()
+        .is_ok_and(|resolved| auto_update_enabled_from_resolved(&resolved))
 }
 
 fn auto_update_enabled_from_resolved(settings: &[capsem_core::net::policy_config::ResolvedSetting]) -> bool {

@@ -90,6 +90,12 @@ fn revision(number: u64, previous: Option<u64>, action: &str) -> PreparedEnviron
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn generation_policy_materializes_bound_history_without_ambient_user_rules() {
+    if crate::tests::ran_in_own_process(concat!(
+        module_path!(),
+        "::generation_policy_materializes_bound_history_without_ambient_user_rules"
+    )) {
+        return;
+    }
     let _lock = SETTINGS_ENV_LOCK.lock().await;
     let directory = tempfile::tempdir().unwrap();
     let (_paths, settings, corporate) = install_empty_settings_env(&directory);

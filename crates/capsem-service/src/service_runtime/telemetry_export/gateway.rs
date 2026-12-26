@@ -18,7 +18,9 @@ use crate::{instance::WorkerGrant, ServiceState};
 mod tests;
 
 fn current_collector() -> Result<Option<Collector>, capsem_telemetry::export::relay::CollectorError> {
-    let (_, corp) = capsem_core::net::policy_config::load_settings_and_corp_files();
+    let Some(corp) = super::enforced_corp() else {
+        return Ok(None);
+    };
     Collector::resolve(corp.corp_rule_files.open_telemetry.as_deref(), |name| {
         std::env::var(name).ok()
     })

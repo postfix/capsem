@@ -23,6 +23,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Changed: `codex exec` in the Codex image reads its key from `CODEX_API_KEY`, not `OPENAI_API_KEY`.
 
+- Security: A corporate or settings file that does not load now refuses the decisions that depend on it, where it used to be skipped with its restrictions. Image listing and pulls, policy edits and VM starts fail and name the file; automatic updates and metric export stay off, and no session data is deleted for age.
+
 - Security: Rule files named under `[corp_rule_files]` in a corporate configuration are now enforced. Until now only `[rule_files]` loaded, so rules selected as the documentation and example showed were silently ignored. A missing or invalid file now stops the policy from loading, so check these paths before upgrading. Paths are relative to the configuration file that names them.
 
 - Security: The official images use patched Debian, Node, Ollama, gh and git-lfs. An image build now fails on a critical vulnerability that has a fix.

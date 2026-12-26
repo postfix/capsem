@@ -13,9 +13,10 @@ pub(crate) const DEFAULT_RETENTION_DAYS: u64 = 30;
 /// Split from `retention_days_from_resolved` the way `automatic_updates_enabled`
 /// is: the pure half is what tests exercise, so a test never depends on the
 /// settings file of whoever is running it.
-pub(crate) fn retention_days() -> u64 {
-    let (user, corp) = capsem_core::net::policy_config::load_settings_and_corp_files();
-    retention_days_from_resolved(&capsem_core::net::policy_config::resolve_settings(&user, &corp))
+///
+/// An error means the period is unknown, so nothing may be deleted for age.
+pub(crate) fn retention_days() -> Result<u64, String> {
+    capsem_core::net::policy_config::load_policy_settings().map(|settings| retention_days_from_resolved(&settings))
 }
 
 pub(crate) fn retention_days_from_resolved(settings: &[capsem_core::net::policy_config::ResolvedSetting]) -> u64 {
@@ -95,7 +96,12 @@ impl ServiceState {
     /// Reads `vm.resources.retention_days`; see
     /// `cull_failed_sessions_older_than` for what the two rules are for.
     pub(crate) fn cull_failed_sessions(&self) -> Result<usize> {
-        self.cull_failed_sessions_older_than(retention_days())
+        // The count cap still applies when the period cannot be read.
+        let retention_days = retention_days().unwrap_or_else(|error| {
+            warn!(%error, "retention period unknown; expiring no session by age");
+            u64::MAX
+        });
+        self.cull_failed_sessions_older_than(retention_days)
     }
 
     /// Two rules, because they answer different questions.

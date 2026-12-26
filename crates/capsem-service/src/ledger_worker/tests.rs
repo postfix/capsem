@@ -430,20 +430,27 @@ async fn stopping_one_session_leaves_an_unrelated_session_generation_alive() {
 
 #[tokio::test]
 async fn shutdown_applies_retention_without_granting_producers_maintenance() {
-    for (policy, expires) in [(zero_days as fn() -> u64, true), (thirty_days as fn() -> u64, false)] {
+    // A period that cannot be read trims nothing.
+    for (policy, expires) in [(zero_days as Policy, true), (thirty_days, false), (unknown_days, false)] {
         retention_case(policy, expires).await;
     }
 }
 
-fn zero_days() -> u64 {
-    0
+type Policy = fn() -> Result<u64, String>;
+
+fn zero_days() -> Result<u64, String> {
+    Ok(0)
 }
 
-fn thirty_days() -> u64 {
-    30
+fn thirty_days() -> Result<u64, String> {
+    Ok(30)
 }
 
-async fn retention_case(policy: fn() -> u64, expires: bool) {
+fn unknown_days() -> Result<u64, String> {
+    Err("corp.toml does not parse".into())
+}
+
+async fn retention_case(policy: Policy, expires: bool) {
     let directory = tempfile::tempdir().unwrap();
     let workers = Arc::new(LedgerWorkers::new(
         fake_binary(directory.path(), "storage"),

@@ -30,10 +30,7 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(15);
 /// for it. `None` means export is off; a failure to install is logged and
 /// leaves it off -- metrics are never a reason the service does not start.
 fn install_sync() -> Option<Exporter> {
-    let (_, corp) = capsem_core::net::policy_config::load_settings_and_corp_files();
-    let destination = Destination::resolve(corp.corp_rule_files.open_telemetry.as_deref(), |name| {
-        std::env::var(name).ok()
-    })?;
+    let destination = export_destination(|name| std::env::var(name).ok())?;
     match capsem_telemetry::export::install(&destination, "capsem-service", Vec::new()) {
         Ok(exporter) => {
             info!("metric export installed");
@@ -44,6 +41,21 @@ fn install_sync() -> Option<Exporter> {
             None
         }
     }
+}
+
+/// Where the service sends its metrics: the corp endpoint, else the one the
+/// environment names.
+pub(crate) fn export_destination(env: impl Fn(&str) -> Option<String>) -> Option<Destination> {
+    let corp = enforced_corp()?;
+    Destination::resolve(corp.corp_rule_files.open_telemetry.as_deref(), env)
+}
+
+/// The corp config that says where metrics go. `None` when it does not load:
+/// nothing is exported then, not even to a collector the environment names.
+pub(crate) fn enforced_corp() -> Option<SettingsFile> {
+    capsem_core::net::policy_config::load_corp_policy_files()
+        .inspect_err(|error| warn!(%error, "metric export is off"))
+        .ok()
 }
 
 /// Grant a VM process access to the local metric broker.
@@ -65,7 +77,7 @@ pub(crate) async fn grant_proxy_metric_broker(
     generation: uuid::Uuid,
     worker: &crate::proxy_worker::ProxyWorker,
 ) -> anyhow::Result<()> {
-    let (_, corp) = capsem_core::net::policy_config::load_settings_and_corp_files();
+    let corp = enforced_corp().unwrap_or_default();
     if Destination::corp(corp.corp_rule_files.open_telemetry.as_deref()).is_none() {
         return Ok(());
     }
@@ -112,7 +124,7 @@ pub(crate) async fn grant_standalone_proxy_metric_broker(
     authority: crate::instance::WorkerGrant,
     worker: &crate::proxy_worker::ProxyWorker,
 ) -> anyhow::Result<()> {
-    let (_, corp) = capsem_core::net::policy_config::load_settings_and_corp_files();
+    let corp = enforced_corp().unwrap_or_default();
     if Destination::corp(corp.corp_rule_files.open_telemetry.as_deref()).is_none() {
         return Ok(());
     }
@@ -168,7 +180,7 @@ fn relay_client() -> Result<&'static reqwest::Client, AppError> {
 }
 
 fn current_collector_url() -> Result<reqwest::Url, AppError> {
-    let (_, corp) = capsem_core::net::policy_config::load_settings_and_corp_files();
+    let corp = enforced_corp().unwrap_or_default();
     let Some(Destination::Corp(base)) = Destination::corp(corp.corp_rule_files.open_telemetry.as_deref()) else {
         return Err(AppError::new(
             StatusCode::NOT_FOUND,

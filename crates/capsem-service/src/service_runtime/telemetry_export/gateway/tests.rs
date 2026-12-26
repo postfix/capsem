@@ -468,3 +468,19 @@ async fn public_http_requests_cannot_acquire_a_metric_capability() {
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 }
+
+/// The corp file names the collector. While it does not parse, the one the
+/// environment names may not stand in.
+#[tokio::test]
+async fn a_broken_corporate_file_leaves_no_collector() {
+    if crate::tests::ran_in_own_process(concat!(module_path!(), "::a_broken_corporate_file_leaves_no_collector")) {
+        return;
+    }
+    let _lock = SETTINGS_ENV_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_env, _, corp) = install_empty_settings_env(&dir);
+    let _endpoint = EnvVarGuard::set("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:1");
+    std::fs::write(&corp, "broken = [").unwrap();
+
+    assert!(current_collector().unwrap().is_none());
+}

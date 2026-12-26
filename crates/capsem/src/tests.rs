@@ -906,3 +906,36 @@ fn shell_with_session_focuses_tui_session() {
         ]
     );
 }
+
+/// The corp file may turn updates off, so one that does not load turns the
+/// background refresh off.
+#[test]
+fn a_broken_corporate_file_disables_background_refresh() {
+    // Alone in a child process: the path to the corp file is process-wide, and
+    // other tests read it.
+    const MARK: &str = "CAPSEM_TEST_OWN_PROCESS";
+    if std::env::var_os(MARK).is_none() {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args(["--exact", "tests::a_broken_corporate_file_disables_background_refresh"])
+            .env(MARK, "1");
+        let output = command.output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && stdout.contains("1 passed"), "{stdout}");
+        return;
+    }
+    let _guard = lock_test_env();
+    let capsem_home = tempfile::tempdir().unwrap();
+    let _capsem_paths = capsem_foundation::paths::CapsemPathsGuard::redirect(capsem_home.path());
+    std::fs::write(capsem_home.path().join("corp.toml"), "broken = [").unwrap();
+    let previous = std::env::var_os("CAPSEM_CORP_CONFIG");
+    std::env::set_var("CAPSEM_CORP_CONFIG", capsem_home.path().join("corp.toml"));
+
+    let refresh = should_start_background_update_refresh(None);
+    match previous {
+        Some(value) => std::env::set_var("CAPSEM_CORP_CONFIG", value),
+        None => std::env::remove_var("CAPSEM_CORP_CONFIG"),
+    }
+
+    assert!(!refresh);
+}

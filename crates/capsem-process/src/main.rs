@@ -385,8 +385,8 @@ fn main() -> Result<()> {
     // the VM runs (its owner admits the pull). It stays empty until the
     // service publishes an image's verified blobs into it, and a guest root
     // that remounts it read-write still cannot write it.
-    let disk_reserve =
-        capsem_core::host_disk::DiskReserve::from_settings(&capsem_core::net::policy_config::load_merged_vm_settings());
+    let vm_settings = capsem_core::net::policy_config::load_policy_vm_settings().map_err(anyhow::Error::msg)?;
+    let disk_reserve = capsem_core::host_disk::DiskReserve::from_settings(&vm_settings);
     let host_folders = host_mounts::open(&args.mounts, args.spawn_generation.as_deref())?;
     let monitored = host_folders.monitored(&args.mount_targets, args.workdir.clone(), started)?;
     let mut virtiofs_shares = vec![

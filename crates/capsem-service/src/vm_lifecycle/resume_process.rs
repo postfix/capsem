@@ -194,7 +194,7 @@ impl ServiceState {
         child_cmd.arg("--vm-name").arg(&name);
         crate::service_runtime::telemetry_export::grant_metric_broker(
             &mut child_cmd,
-            &capsem_core::net::policy_config::load_settings_and_corp_files().1,
+            &crate::service_runtime::telemetry_export::enforced_corp().unwrap_or_default(),
         );
 
         configure_resume_workload(&mut child_cmd, &entry)?;

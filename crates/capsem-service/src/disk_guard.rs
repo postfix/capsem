@@ -21,6 +21,8 @@ pub(crate) struct DiskWatch {
     space: SpaceProbe,
     /// The host is below the reserve and it has been logged.
     reported_low: AtomicBool,
+    /// The reserve from the last policy that loaded.
+    reserve: Mutex<Option<DiskReserve>>,
 }
 
 impl Default for DiskWatch {
@@ -37,6 +39,7 @@ impl DiskWatch {
             guard: Mutex::new(HostDiskGuard::default()),
             space: Box::new(space),
             reported_low: AtomicBool::new(false),
+            reserve: Mutex::new(None),
         }
     }
 }
@@ -49,10 +52,28 @@ struct Reading {
     next: Duration,
 }
 
+impl DiskWatch {
+    /// The reserve the monitor enforces. It cannot refuse anything, so a
+    /// policy that does not load leaves the last one in force.
+    fn monitored_reserve(&self) -> DiskReserve {
+        let mut last = self.reserve.lock().unwrap();
+        match capsem_core::net::policy_config::load_policy_vm_settings() {
+            Ok(settings) => *last.insert(DiskReserve::from_settings(&settings)),
+            Err(error) => {
+                warn!(%error, "host disk reserve not updated");
+                last.unwrap_or_else(|| {
+                    DiskReserve::from_settings(&capsem_core::net::policy_config::load_merged_vm_settings())
+                })
+            }
+        }
+    }
+}
+
 impl ServiceState {
     /// Refuse to start a VM while the host is short of space. Blocking.
     pub(crate) fn ensure_disk_for_launch(&self) -> Result<()> {
-        let reserve = DiskReserve::from_settings(&capsem_core::net::policy_config::load_merged_vm_settings());
+        let settings = capsem_core::net::policy_config::load_policy_vm_settings().map_err(anyhow::Error::msg)?;
+        let reserve = DiskReserve::from_settings(&settings);
         let space = match (self.disk_watch.space)(&self.run_dir) {
             Ok(space) => space,
             Err(error) => {
@@ -89,7 +110,7 @@ impl ServiceState {
 
     /// One reading, and the VM to stop if there is one. Blocking.
     fn read_host_disk(&self) -> std::io::Result<Reading> {
-        let reserve = DiskReserve::from_settings(&capsem_core::net::policy_config::load_merged_vm_settings());
+        let reserve = self.disk_watch.monitored_reserve();
         let space = (self.disk_watch.space)(&self.run_dir)?;
         let check = self.disk_watch.guard.lock().unwrap().observe(&reserve, space);
         let mut growing = None;

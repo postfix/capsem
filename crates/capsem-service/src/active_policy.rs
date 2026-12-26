@@ -98,15 +98,20 @@ pub(crate) async fn push_policy_to_running_instances(
                 "managed lease policy reload failed".into(),
             )
         })?,
-        Err(_) => {
+        Err(error) => {
             state
                 .managed
                 .deny_policy(_mutation)
                 .await
                 .map_err(|_| AppError::new(StatusCode::INTERNAL_SERVER_ERROR, "managed lease denial failed".into()))?;
+            // The first line names the file and where it fails; the lines
+            // after it quote the file's contents.
             return Err(AppError::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "managed lease policy invalid".into(),
+                format!(
+                    "managed lease policy invalid: {}",
+                    error.lines().next().unwrap_or_default()
+                ),
             ));
         }
     }

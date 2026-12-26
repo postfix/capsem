@@ -447,9 +447,14 @@ pub(super) enum AutomaticUpdateOutcome {
 }
 
 pub(super) fn automatic_updates_enabled() -> bool {
-    let (user, corp) = capsem_core::net::policy_config::load_settings_and_corp_files();
-    let resolved = capsem_core::net::policy_config::resolve_settings(&user, &corp);
-    automatic_updates_enabled_from_resolved(&resolved)
+    // A corp file that does not load may be the one turning updates off.
+    match capsem_core::net::policy_config::load_policy_settings() {
+        Ok(resolved) => automatic_updates_enabled_from_resolved(&resolved),
+        Err(error) => {
+            warn!(%error, "automatic updates are off");
+            false
+        }
+    }
 }
 
 pub(super) fn automatic_updates_enabled_from_resolved(

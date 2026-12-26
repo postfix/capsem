@@ -192,3 +192,30 @@ async fn launches_are_refused_below_the_reserve() {
     free.store(100 * GIB, Ordering::SeqCst);
     assert!(state.ensure_disk_for_launch().is_ok());
 }
+
+/// A reserve the corp file raised stays in force while that file is broken:
+/// the monitor cannot refuse, so it keeps what it last read.
+#[tokio::test]
+async fn the_monitor_keeps_the_last_reserve_it_could_read() {
+    if crate::tests::ran_in_own_process(concat!(
+        module_path!(),
+        "::the_monitor_keeps_the_last_reserve_it_could_read"
+    )) {
+        return;
+    }
+    let _lock = crate::tests::SETTINGS_ENV_LOCK.lock().await;
+    let dir = tempfile::tempdir().unwrap();
+    let (_env, _, corp) = crate::tests::install_empty_settings_env(&dir);
+    std::fs::write(
+        &corp,
+        "[settings]\n\"vm.resources.disk_reserve_gb\" = { value = 50, modified = \"2026-01-01T00:00:00Z\" }\n",
+    )
+    .unwrap();
+    let state = state_with_free(&Arc::new(AtomicU64::new(100 * GIB)));
+    let read = state.read_host_disk().unwrap().reserve;
+    assert_eq!(read.bytes(1 << 40), 50 * GIB);
+
+    std::fs::write(&corp, "broken = [").unwrap();
+
+    assert_eq!(state.read_host_disk().unwrap().reserve, read);
+}

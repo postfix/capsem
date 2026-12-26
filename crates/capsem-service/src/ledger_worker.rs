@@ -75,13 +75,13 @@ type DenialRelay = (broadcast::Sender<LedgerDenial>, LedgerDenial);
 /// Service-owned table that serializes each session's ledger lifetime.
 pub(crate) struct LedgerWorkers {
     binary: PathBuf,
-    retention_policy: Option<fn() -> u64>,
+    retention_policy: Option<fn() -> Result<u64, String>>,
     slots: tokio::sync::Mutex<std::collections::HashMap<String, LedgerSlot>>,
     denials: broadcast::Sender<LedgerDenial>,
 }
 
 impl LedgerWorkers {
-    pub(crate) fn new(binary: PathBuf, retention_policy: Option<fn() -> u64>) -> Self {
+    pub(crate) fn new(binary: PathBuf, retention_policy: Option<fn() -> Result<u64, String>>) -> Self {
         Self {
             binary,
             retention_policy,
@@ -172,7 +172,9 @@ impl LedgerWorkers {
             // Settings resolution may read files; it belongs off the runtime,
             // and is resolved now so a live configuration change is honored.
             let retained = match tokio::task::spawn_blocking(policy).await {
-                Ok(days) => retention::apply(&worker, &database, days).await,
+                Ok(Ok(days)) => retention::apply(&worker, &database, days).await,
+                // An unknown period trims nothing.
+                Ok(Err(error)) => Err(anyhow!(error)),
                 Err(error) => Err(anyhow!(error)),
             };
             if let Err(error) = retained {

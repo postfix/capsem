@@ -15,6 +15,12 @@ const WIKI_SERVER: &str = "[[mcp.servers]]\nname = \"wiki\"\nurl = \"https://wik
 
 #[tokio::test]
 async fn managed_host_policy_reload_refuses_invalid_inputs_and_restores_valid_metadata() {
+    if crate::tests::ran_in_own_process(concat!(
+        module_path!(),
+        "::managed_host_policy_reload_refuses_invalid_inputs_and_restores_valid_metadata"
+    )) {
+        return;
+    }
     let _env_lock = SETTINGS_ENV_LOCK.lock().await;
     let dir = tempfile::tempdir().unwrap();
     let (_env, settings, _) = install_empty_settings_env(&dir);
@@ -37,7 +43,10 @@ async fn managed_host_policy_reload_refuses_invalid_inputs_and_restores_valid_me
         .await
         .unwrap_err();
     assert_eq!(error.status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(error.body.error, "managed lease policy invalid");
+    let message = &error.body.error;
+    assert!(message.starts_with("managed lease policy invalid: "), "{message}");
+    assert!(message.contains(&settings.display().to_string()), "{message}");
+    assert!(!message.contains("policy-private-sentinel"), "{message}");
     let app = build_service_router(Arc::clone(&state));
     let claim = || {
         axum::http::Request::builder()

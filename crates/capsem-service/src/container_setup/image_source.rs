@@ -65,7 +65,8 @@ pub(crate) trait ImageSource: Send + Sync {
     fn policy(&self) -> PolicyFuture {
         Box::pin(async {
             tokio::task::spawn_blocking(|| {
-                let (settings, corp) = capsem_core::net::policy_config::load_settings_and_corp_files();
+                let (settings, corp) =
+                    capsem_core::net::policy_config::load_policy_files().map_err(anyhow::Error::msg)?;
                 capsem_core::container::admission::ImagePolicy::from_files(&settings, &corp)
             })
             .await?

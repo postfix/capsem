@@ -1,4 +1,4 @@
-use super::loader::load_settings_and_corp_files;
+use super::loader::{load_policy_files, load_settings_and_corp_files};
 use super::provider_profile::{
     compile_provider_rules_to_security_rule_set, ModelEndpointRegistry, ProviderRuleProfile,
 };
@@ -191,9 +191,9 @@ impl MergedPolicies {
     }
 
     /// Load from disk then merge. Falls back to built-in defaults when the
-    /// files cannot be read or their rules do not compile. The callers here
-    /// read network, guest, and VM settings only, never the rule set, so the
-    /// fallback cannot widen policy; the rule set reaches a VM only through
+    /// files cannot be read or their rules do not compile, which drops what
+    /// corp restricts: decide with `load_policy_vm_settings` instead. The rule
+    /// set reaches a VM only through
     /// `ActivePolicyFile::compile_security_rule_set`, which fails closed.
     pub fn from_disk() -> Self {
         let (user, corp) = load_settings_and_corp_files();
@@ -363,6 +363,19 @@ pub fn load_merged_guest_config() -> GuestConfig {
 /// Load and merge VM settings from standard locations.
 pub fn load_merged_vm_settings() -> VmSettings {
     MergedPolicies::from_disk().vm
+}
+
+/// VM settings to decide by. Fails, naming the file, when the user's or a
+/// corporate file does not load.
+pub fn load_policy_vm_settings() -> Result<VmSettings, String> {
+    let (user, corp) = load_policy_files()?;
+    Ok(MergedPolicies::from_files(&user, &corp)?.vm)
+}
+
+/// Resolved settings to decide by, failing as `load_policy_vm_settings`.
+pub fn load_policy_settings() -> Result<Vec<ResolvedSetting>, String> {
+    let (user, corp) = load_policy_files()?;
+    Ok(resolve_settings(&user, &corp))
 }
 
 /// Load all resolved settings (for UI).
