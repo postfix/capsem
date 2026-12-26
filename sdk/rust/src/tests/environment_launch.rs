@@ -303,3 +303,57 @@ async fn cancelling_managed_timing_read_never_admits_creation_or_cleanup() {
     assert!(task.await.unwrap_err().is_cancelled());
     assert!(server.received.try_recv().is_err());
 }
+
+#[tokio::test]
+async fn create_sends_mounts_and_the_start_directory() {
+    let mut server = gateway().await;
+    let hv = Hypervisor::new(&server.url, "private-token").unwrap();
+    let image = CreateOptions {
+        image: Some("busybox".into()),
+        ..Default::default()
+    };
+    hv.create(image.clone()).await.unwrap();
+    let body = request(&mut server, "/vms/create").await;
+    assert!(
+        body.get("mounts").is_none() && body["container"].get("workdir").is_none(),
+        "{body}"
+    );
+
+    let mount = |source: &str, target: &str, read_only| models::HostMount {
+        source: source.into(),
+        target: target.into(),
+        read_only,
+    };
+    hv.create(CreateOptions {
+        mounts: vec![
+            mount("/src/app", "/workspace/app", false),
+            mount("/src/docs", "/opt/docs", true),
+        ],
+        workdir: Some("/workspace/app".into()),
+        ..image
+    })
+    .await
+    .unwrap();
+    let body = request(&mut server, "/vms/create").await;
+    assert_eq!(
+        body["mounts"],
+        json!([
+            {"source": "/src/app", "target": "/workspace/app", "read_only": false},
+            {"source": "/src/docs", "target": "/opt/docs", "read_only": true}
+        ])
+    );
+    assert_eq!(body["container"]["workdir"], "/workspace/app");
+
+    // Without an image there is nothing to carry the start directory.
+    let refused = hv
+        .create(CreateOptions {
+            workdir: Some("/workspace/app".into()),
+            ..Default::default()
+        })
+        .await;
+    assert!(
+        matches!(refused, Err(Error::InvalidInput("workdir requires an image"))),
+        "{refused:?}"
+    );
+    assert!(server.received.try_recv().is_err());
+}

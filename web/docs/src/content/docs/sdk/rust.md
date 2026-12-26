@@ -2545,7 +2545,7 @@ pub async fn disconnect(&self, id: &str) -> Result<DisconnectResponse>
 ## capsem_sdk::CreateOptions
 
 ```rust
-pub struct CreateOptions {Show 13 fields
+pub struct CreateOptions {Show 15 fields
     pub environment: Option<EnvironmentRevisionReference>,
     pub follow_image_updates: bool,
     pub from: Option<String>,
@@ -2559,6 +2559,8 @@ pub struct CreateOptions {Show 13 fields
     pub image: Option<String>,
     pub command: Vec<String>,
     pub registry: Option<Registry>,
+    pub mounts: Vec<HostMount>,
+    pub workdir: Option<String>,
 }
 
 // Omitted CPU and memory values take the hypervisor’s defaults.
@@ -2570,6 +2572,10 @@ pub struct CreateOptions {Show 13 fields
 // Stage the saved image for an attached stream without revising its content.
 
 // Guest memory in GiB.
+
+// Host folders the workload reads and changes in place, at most four. They need an image from image, environment or from. Linux only.
+
+// Absolute directory in the workload where it starts; needs image.
 ```
 
 ## capsem_sdk::CredentialGrants

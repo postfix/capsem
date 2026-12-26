@@ -120,6 +120,9 @@ function provisionRequest(options: CreateOptions): models.ProvisionRequest {
   if (options.image === undefined && (options.command !== undefined || options.registry !== undefined)) {
     throw new TypeError('Container command and registry require an image');
   }
+  if (options.image === undefined && options.workdir !== undefined) {
+    throw new TypeError('workdir requires an image');
+  }
   if (options.image !== undefined && (typeof options.image !== 'string' || !options.image)) {
     throw new TypeError('Image must be a nonempty string');
   }
@@ -131,6 +134,7 @@ function provisionRequest(options: CreateOptions): models.ProvisionRequest {
     env: options.env ?? {},
     ...(registry === undefined ? {} : {registry}),
     attach: false,
+    ...(options.workdir === undefined ? {} : {workdir: options.workdir}),
   };
   return {
     ...(options.environment === undefined ? {} : {environment: options.environment}),
@@ -143,5 +147,6 @@ function provisionRequest(options: CreateOptions): models.ProvisionRequest {
     ...(options.labels === undefined ? {} : {labels: options.labels}),
     networks: (options.networks ?? []).map(network => network.name),
     ...(container === undefined ? {} : {container}),
+    ...(options.mounts === undefined || options.mounts.length === 0 ? {} : {mounts: [...options.mounts]}),
   };
 }

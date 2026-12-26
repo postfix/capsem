@@ -204,6 +204,59 @@ mod against_the_service {
     }
 
     #[tokio::test]
+    async fn a_run_sends_mounts_only_with_an_image_workload() {
+        const SELECTED: &str = "00000000-0000-4000-8000-000000000001@00000000-0000-4000-8000-000000000002";
+        let service = FakeService::start();
+        for (argv, expected) in [
+            (vec!["true", "--mount", "/src:/workspace/app"], "--mount needs --image"),
+            (vec!["--mount", "/src:/workspace/app"], "--mount needs --image"),
+            (vec!["true", "--workdir", "/workspace/app"], "--workdir needs --image"),
+            (
+                vec!["--environment", SELECTED, "--mount", "/src:/workspace/app", "true"],
+                "a shell run mounts no folder",
+            ),
+        ] {
+            let error = run(&service.client, &args(&argv)).await.unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{argv:?}: {error:#}");
+        }
+        assert!(service.calls().is_empty(), "{:?}", service.calls());
+
+        service
+            .route(
+                "POST",
+                "/vms/create",
+                200,
+                json!({"id": "vm-9", "name": "vm-9", "status": "Running", "available_actions": []}),
+            )
+            .route(
+                "GET",
+                "/vms/vm-9/container",
+                200,
+                json!({"state": "failed", "image": "docker://redis:7", "error": "stop here"}),
+            )
+            .route("DELETE", "/vms/vm-9/delete", 200, json!({"success": true}));
+        run(
+            &service.client,
+            &args(&[
+                "--workdir",
+                "/workspace/app",
+                "--mount",
+                "/src:/workspace/app:ro",
+                "--image",
+                "docker://redis:7",
+            ]),
+        )
+        .await
+        .unwrap_err();
+        let body = service.find("POST", "/vms/create")[0].json();
+        assert_eq!(
+            body["mounts"],
+            json!([{"source": "/src", "target": "/workspace/app", "read_only": true}])
+        );
+        assert_eq!(body["container"]["workdir"], "/workspace/app");
+    }
+
+    #[tokio::test]
     async fn a_service_error_is_the_run_error() {
         let service = FakeService::start();
         service.route("POST", "/run", 503, json!({"error": "VM assets are not ready"}));

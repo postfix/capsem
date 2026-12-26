@@ -83,3 +83,56 @@ def test_create_client_timeout_late_binds_named_vm(monkeypatch: pytest.MonkeyPat
             assert unnamed_err.value.vm is None
 
     asyncio.run(run())
+
+
+def test_create_sends_mounts_and_the_start_directory() -> None:
+    async def run() -> None:
+        async with gateway() as (url, state), Hypervisor(url, "token") as hv:
+            def sent() -> dict[str, Any]:
+                return json.loads(next(body for _, path, body in reversed(state.requests) if path == "/vms/create"))
+
+            await hv.create(image="busybox")
+            plain = sent()
+            assert "mounts" not in plain and "workdir" not in plain["container"]
+
+            await hv.create(
+                image="busybox", workdir="/workspace/app",
+                mounts=[models.HostMount(source="/src/app", target="/workspace/app"),
+                        models.HostMount(source="/src/docs", target="/opt/docs", read_only=True)],
+            )
+            body = sent()
+            assert body["mounts"] == [
+                {"source": "/src/app", "target": "/workspace/app"},
+                {"source": "/src/docs", "target": "/opt/docs", "read_only": True},
+            ]
+            assert body["container"]["workdir"] == "/workspace/app"
+
+            # A clone brings its source's image, so it takes mounts without one.
+            await hv.create(from_vm="base", mounts=[models.HostMount(source="/src", target="/workspace/app")])
+            assert sent()["mounts"] == [{"source": "/src", "target": "/workspace/app"}]
+
+    asyncio.run(run())
+
+
+def test_mount_options_that_would_be_lost_are_refused_before_http() -> None:
+    async def run() -> None:
+        async with gateway() as (url, state), Hypervisor(url, "token") as hv:
+            with pytest.raises(ValueError, match="workdir requires an image"):
+                await hv.create(workdir="/workspace/app")
+            unchecked: Any = [{"source": "/src", "target": "/workspace/app"}]
+            with pytest.raises(TypeError, match="HostMount"):
+                await hv.create(image="busybox", mounts=unchecked)
+            with pytest.raises(ValueError, match="workdir requires an image"):
+                hv.managed(workdir="/workspace/app")
+            assert state.requests == []
+
+    asyncio.run(run())
+
+
+def test_a_managed_session_carries_the_same_mount_options() -> None:
+    hv = Hypervisor("http://127.0.0.1:1", "token")
+    mount = models.HostMount(source="/src", target="/workspace/app")
+    session = hv.managed(image="busybox", mounts=[mount], workdir="/workspace/app")
+    request = vars(session)["_ManagedSession__request"]
+    assert request.mounts == [mount]
+    assert request.container.workdir == "/workspace/app"

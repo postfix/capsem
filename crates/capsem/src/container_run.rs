@@ -18,7 +18,7 @@ pub(super) struct RunArgs {
     pub command: Option<String>,
     /// Exact saved revision to run (conflicts with --env)
     #[arg(long, value_name = "ENVIRONMENT_ID@REVISION_ID", value_parser = environment_reference,
-          conflicts_with_all = ["env", "image", "registry_ca", "registry_user"])]
+          conflicts_with_all = ["env", "image", "workdir", "registry_ca", "registry_user"])]
     pub environment: Option<capsem_api::environments::EnvironmentRevisionReference>,
     /// Maximum workload duration in seconds
     #[arg(long)]
@@ -114,6 +114,10 @@ pub(super) async fn run(client: &GatewayClient, args: &RunArgs) -> Result<i32> {
         args.network.is_empty(),
         "--network needs --image or a saved image workload: a shell run joins no network"
     );
+    anyhow::ensure!(
+        args.image.mounts.is_empty(),
+        "--mount needs --image or a saved image workload: a shell run mounts no folder"
+    );
     run_command(client, args).await
 }
 
@@ -166,6 +170,7 @@ async fn run_image(client: &GatewayClient, args: &RunArgs, workload: Option<&Wor
         persistent: false,
         env: None,
         networks: args.network.clone(),
+        mounts: args.image.mounts.clone(),
         container: match workload {
             Some(workload) => Some(workload.spec(true).await?),
             None => None,

@@ -60,6 +60,27 @@ Why ext4 loopback: Apple VZ's VirtioFS doesn't support `mknod` (whiteout creatio
     session.db               # SQLite-consistent copy of the source ledger
 ```
 
+## Host folder mounts
+
+`--mount` shares a host folder with an image workload (Linux only). Each mount is
+one VirtioFS share, tag `capsem-mount-0` to `capsem-mount-3`, fixed at boot.
+
+- The folder's lifetime is separate from the VM's. Delete, purge, fork, a failed
+  create and uninstall never change its contents. Never place it in the session
+  directory with a bind mount or link: `capsem delete` removes that directory
+  with `remove_dir_all`.
+- `PersistentVmEntry` and `InstanceInfo` hold `mounts` and `workdir`, so stop,
+  resume and restart keep them. Fork and `--from` do not copy mounts
+  (`capsem_api::mounts::carried_workdir`, `workspace_owner::replace_mounts`).
+- Owners: request rules in `capsem-api/src/mounts.rs`; source rules,
+  reservations and transfer refusal in `capsem-service/src/host_mounts.rs`; the
+  VM process's identity check and sandbox grant in
+  `capsem-process/src/host_mounts.rs`; in-guest placement in
+  `guest/artifacts/container/runtime_mounts.py`; scanning in
+  `capsem-core/src/fs_monitor/mounts.rs`.
+- Only the operator may request one. Delegated agents, saved environments and the
+  MCP tools cannot.
+
 ## Network architecture
 
 The guest is air-gapped. No real NIC, no real DNS, no direct internet access.

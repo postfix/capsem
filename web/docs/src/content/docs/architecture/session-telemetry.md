@@ -633,8 +633,8 @@ VirtioFS share.
 | `event_id` | TEXT | 12-hex primary event id for ledger joins |
 | `timestamp` | TEXT | ISO 8601 |
 | `action` | TEXT | `created`, `modified`, `deleted`, `restored`, or `overflow` |
-| `path` | TEXT | Path relative to the workspace; for `overflow`, empty or the folder that could not be read |
-| `size` | INTEGER | File size in bytes; none for directories and deletes; for `overflow`, the number of changes held back, or none for a folder that could not be read |
+| `path` | TEXT | Path relative to the workspace, or the absolute guest path in a mount outside it; for `overflow`, empty, the folder that could not be read, or the mount that gave no scan |
+| `size` | INTEGER | File size in bytes; none for directories and deletes; for `overflow`, the number of changes held back, or none for a folder or mount that was not scanned |
 | `kind` | TEXT | `file`, `dir`, `symlink`, or `other`; security rules read it as `file.kind` |
 | `trace_id` | TEXT | Cross-table correlation ID |
 | `credential_ref` | TEXT | Brokered credential reference, when present |
@@ -648,9 +648,30 @@ timestamp does not hide the write.
 
 The cost of watching everything is paid in poll cadence, not in dropped events:
 each scan times itself and the next one runs ten scan-durations later, between
-500ms and 10s.
+500ms and 10s. For a VM with mounted host folders there is no 10s limit, so a
+large mount also delays workspace records and the rules that act on them. A file
+that is created and deleted between two scans is not recorded. In one
+measurement on Linux, a mount of 100,000 files took 0.3s to scan and the next
+scan started 3s later.
 
-An `overflow` row marks a gap in the record. It has one of two causes:
+The monitor cannot tell a guest write from a host write: what the user changes in
+a mounted folder is recorded too. One scan covers the workspace and all mounts:
+
+- A mount below `/workspace` or `/home` uses paths relative to the workspace,
+  such as `my-app/src/main.rs`. Any other mount uses its absolute guest path.
+- A file in the session workspace that a mount covers is recorded as
+  `/root/<path>`, its path in the VM outside the container.
+- A model call that names a file relative to the workload's start directory is
+  linked to the change. One that names an absolute path outside `/workspace` is
+  not.
+
+The first scan of a mount runs while the VM boots, and records as `modified` what
+changed since the VM process started. So a file created before the scan reaches
+it shows as `modified`, not `created`, and a file that existed before the start
+and is deleted before the scan reaches it leaves only a `modified` row for its
+parent folder.
+
+An `overflow` row marks a gap in the record. It has one of three causes:
 
 - **More changes than one scan records.** The rest are held for the next scan.
   The row's `path` is empty and its `size` is how many changes were held back.
@@ -658,6 +679,9 @@ An `overflow` row marks a gap in the record. It has one of two causes:
   `path` names the folder (empty for the workspace itself) and it has no `size`.
   The monitor keeps what it last saw there, so nothing in it is recorded as
   deleted. The folder gets no further row until it has been read again.
+- **A mount that gave no scan in time**, for example a network folder that does
+  not answer, or a last scan that did not finish before the VM stopped. The row's
+  `path` is the mount's path and it has no `size`.
 
 Rows for unread folders count toward the same limit as changes, so with many of
 them some arrive in later scans.

@@ -23,6 +23,19 @@ const STATUS_POLL: Duration = Duration::from_millis(250);
 /// The flags that make a VM an image's: shared by `create` and `run`.
 #[derive(clap::Args, Debug, Default)]
 pub(super) struct ImageArgs {
+    /// Share the host folder HOST with the workload at GUEST (Linux only)
+    ///
+    /// Repeatable, at most four. The workload reads and changes the real files;
+    /// add :ro to refuse writes. Needs --image, --environment or --from.
+    /// --mount and --workdir go before --image.
+    #[arg(long = "mount", value_name = "HOST:GUEST[:ro]", value_parser = crate::host_mount::mount_value)]
+    pub mounts: Vec<capsem_api::HostMount>,
+    /// Absolute directory in the workload where it starts (needs --image)
+    ///
+    /// The directory must exist when the workload starts. --mount and --workdir
+    /// go before --image.
+    #[arg(long, value_name = "PATH")]
+    pub workdir: Option<String>,
     /// OCI image -- a catalog name from `capsem images` (codex-cli),
     /// docker://IMAGE, or registry/repository:tag -- and the command replacing
     /// its Cmd. Everything after the image is that command, as with `docker
@@ -44,8 +57,12 @@ pub(super) struct ImageArgs {
 /// A selector cannot silently discard edits to the approved workload.
 pub(super) fn validate_saved_options(image: &ImageArgs, env: &[String]) -> Result<()> {
     ensure!(
-        image.image.is_empty() && image.registry_ca.is_none() && image.registry_user.is_none() && env.is_empty(),
-        "a saved environment cannot include inline variables, image or registry overrides"
+        image.image.is_empty()
+            && image.workdir.is_none()
+            && image.registry_ca.is_none()
+            && image.registry_user.is_none()
+            && env.is_empty(),
+        "a saved environment cannot include inline variables, image, start directory or registry overrides"
     );
     Ok(())
 }
@@ -68,6 +85,7 @@ impl<'a> Workload<'a> {
                 image.publish.is_empty() && image.registry_ca.is_none() && image.registry_user.is_none(),
                 "--publish, --registry-ca and --registry-user need --image"
             );
+            ensure!(image.workdir.is_none(), "--workdir needs --image");
             return Ok(None);
         };
         Ok(Some(Self {
@@ -91,7 +109,7 @@ impl<'a> Workload<'a> {
                 .collect(),
             registry: registry_access(self.image.registry_user.as_deref(), self.image.registry_ca.as_deref()).await?,
             attach,
-            workdir: None,
+            workdir: self.image.workdir.clone(),
         })
     }
 }
@@ -134,11 +152,25 @@ pub(super) async fn registry_access(
 /// waits for it before answering, so the pull is announced here: a pull that
 /// fails comes back as this call's error, before anything could follow it.
 pub(super) async fn provision(client: &GatewayClient, request: &ProvisionRequest) -> Result<ProvisionResponse> {
+    provision_reporting(client, request, &mut std::io::stderr()).await
+}
+
+/// `provision`, writing what the service warns about the new VM to `warnings`.
+async fn provision_reporting(
+    client: &GatewayClient,
+    request: &ProvisionRequest,
+    warnings: &mut (dyn std::io::Write + Send),
+) -> Result<ProvisionResponse> {
     if let Some(container) = &request.container {
         eprintln!("Pulling {}", container.image);
     }
     let response: ApiResponse<ProvisionResponse> = client.post("/vms/create", request).await?;
-    response.into_result()
+    let response = response.into_result()?;
+    for warning in &response.warnings {
+        // The VM exists; a closed terminal must not turn that into a failure.
+        let _ = writeln!(warnings, "Warning: {warning}");
+    }
+    Ok(response)
 }
 
 pub(super) async fn destroy(client: &GatewayClient, id: &str) -> Result<()> {

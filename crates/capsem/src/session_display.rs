@@ -38,6 +38,18 @@ pub(crate) fn session_blocked_reason(info: &SessionInfo) -> Option<&str> {
         .map(capsem_core::session::boot_failure_summary)
 }
 
+/// The host folders of a session, as `capsem info` lists them.
+pub(crate) fn mount_lines(mounts: &[capsem_api::HostMount]) -> Vec<String> {
+    if mounts.is_empty() {
+        return Vec::new();
+    }
+    let rows = mounts.iter().map(|mount| {
+        let mode = if mount.read_only { "read-only" } else { "read-write" };
+        format!("  {} -> {} ({mode})", mount.source, mount.target)
+    });
+    std::iter::once("Mounts:".to_owned()).chain(rows).collect()
+}
+
 pub(crate) fn print_session_info(info: &SessionInfo) {
     println!("Session: {}", info.id);
     if let Some(name) = &info.name {
@@ -67,6 +79,14 @@ pub(crate) fn print_session_info(info: &SessionInfo) {
         }
         if let Some(ver) = &info.version {
             println!("Version: {}", ver);
+        }
+    }
+
+    let mounts = mount_lines(&info.mounts);
+    if !mounts.is_empty() {
+        println!();
+        for line in mounts {
+            println!("{line}");
         }
     }
 

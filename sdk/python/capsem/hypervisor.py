@@ -46,7 +46,8 @@ def _provision_request(*, name: str = "", cpus: int | None = None,
                        attach: bool = False,
                        labels: dict[str, str] | None = None,
                        networks: Sequence[models.NetworkInfo] = (), image: str | None = None,
-                       command: Sequence[str] = (), registry: Registry | None = None) -> models.ProvisionRequest:
+                       command: Sequence[str] = (), registry: Registry | None = None,
+                       mounts: Sequence[models.HostMount] = (), workdir: str | None = None) -> models.ProvisionRequest:
     if not isinstance(attach, bool):
         raise TypeError("attach must be a boolean")
     if not isinstance(follow_image_updates, bool):
@@ -65,6 +66,10 @@ def _provision_request(*, name: str = "", cpus: int | None = None,
         raise ValueError("cpus must be positive")
     if image is None and (command or registry is not None):
         raise ValueError("container command and registry require an image")
+    if image is None and workdir is not None:
+        raise ValueError("workdir requires an image")
+    if not all(isinstance(mount, models.HostMount) for mount in mounts):
+        raise TypeError("mounts must contain HostMount objects")
     if registry is not None and not isinstance(registry, Registry):
         raise TypeError("registry must be a Registry object")
     if image is not None and (not isinstance(image, str) or not image):
@@ -81,6 +86,8 @@ def _provision_request(*, name: str = "", cpus: int | None = None,
         ) if registry is None else models.ContainerSpec(
             image=image, args=list(command), env=env or {}, registry=registry._wire(), attach=False,
         )
+    if wire is not None and workdir is not None:
+        wire.workdir = workdir
     request = models.ProvisionRequest(
         name=name or None, persistent=bool(name), cpus=cpus, ram_mb=_memory_mb(memory),
         env=env if image is None else None, labels=labels, networks=network_names,
@@ -95,6 +102,8 @@ def _provision_request(*, name: str = "", cpus: int | None = None,
         request.attach = True
     if wire is not None:
         request.container = wire
+    if mounts:
+        request.mounts = list(mounts)
     return request
 
 
@@ -140,7 +149,8 @@ class Hypervisor(Client):
                      attach: bool = False,
                      labels: dict[str, str] | None = None,
                      networks: Sequence[models.NetworkInfo] = (), image: str | None = None,
-                     command: Sequence[str] = (), registry: Registry | None = None) -> VM:
+                     command: Sequence[str] = (), registry: Registry | None = None,
+                     mounts: Sequence[models.HostMount] = (), workdir: str | None = None) -> VM:
         """Provision a VM or container workload.
 
         Args:
@@ -157,9 +167,13 @@ class Hypervisor(Client):
             image: Optional OCI image reference to run as a container workload.
             command: Optional command argv override for the container workload.
             registry: Optional custom OCI registry configuration for pulling ``image``.
+            mounts: Host folders the workload reads and changes in place, at most four. They need
+                an image from ``image``, ``environment`` or ``from_vm``. Linux only.
+            workdir: Absolute directory in the workload where it starts; needs ``image``.
         """
         request = _provision_request(name=name, cpus=cpus, memory=memory, env=env, environment=environment, from_vm=from_vm, attach=attach, labels=labels,
                                      networks=networks, image=image, command=command, registry=registry,
+                                     mounts=mounts, workdir=workdir,
                                      follow_image_updates=follow_image_updates)
         # Detached readiness includes the exact retained startup deadline.
         request_timeout = await prepare_creation(self._transport, request)
@@ -176,10 +190,12 @@ class Hypervisor(Client):
                 from_vm: str | None = None,
                 attach: bool = False,
                 networks: Sequence[models.NetworkInfo] = (),
-                image: str | None = None, command: Sequence[str] = (), registry: Registry | None = None) -> ManagedSession:
+                image: str | None = None, command: Sequence[str] = (), registry: Registry | None = None,
+                mounts: Sequence[models.HostMount] = (), workdir: str | None = None) -> ManagedSession:
         """An ephemeral ownership scope: renew while entered, await cleanup on exit."""
         return ManagedSession(self._transport, _provision_request(
-            cpus=cpus, memory=memory, env=env, environment=environment, from_vm=from_vm, attach=attach, labels=labels, networks=networks, image=image, command=command, registry=registry))
+            cpus=cpus, memory=memory, env=env, environment=environment, from_vm=from_vm, attach=attach, labels=labels, networks=networks, image=image, command=command, registry=registry,
+            mounts=mounts, workdir=workdir))
 
     async def log(self, source: models.HostLogSource = models.HostLogSource.SERVICE, *,
                   grep: str | None = None, tail: int | None = None,

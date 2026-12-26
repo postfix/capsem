@@ -63,6 +63,9 @@ capsem create -e APP_MODE=test         # with ordinary environment variables
 capsem create -n cache -p 0:6379 --image docker://redis:7-alpine
                                        # an OCI image's workload, detached
 capsem create -n work --image codex-cli # a catalog image, by name
+capsem create -n my-app --workdir /workspace/my-app \
+  --mount ~/src/my-app:/workspace/my-app --image claude-code
+                                       # a host folder, shared (Linux only)
 ```
 
 With `--image`, the VM's workload is the image's command, or everything given
@@ -85,6 +88,12 @@ setup deletes the VM.
 | `-p, --publish <HOST:GUEST>` | -- | With an image or saved image: publish a loopback TCP port (host `0` picks one) |
 | `--registry-ca <PEM>` | -- | With `--image`: extra CA trusted for this pull |
 | `--registry-user <USER>` | -- | With `--image`: registry user; token from `CAPSEM_REGISTRY_PASSWORD` |
+| `--mount <HOST:GUEST[:ro]>` | -- | With `--image`, `--environment` or `--from`: share a host folder with the workload (repeatable, at most four; Linux only) |
+| `--workdir <PATH>` | -- | With `--image`: absolute directory in the workload where it starts |
+
+`--mount` and `--workdir` go before `--image`. A writable mount lets programs in
+the VM change your files; see [the refused folders and the
+risks](/guides/users/reuse-your-environment/#work-on-a-host-folder).
 
 A catalog name such as `codex-cli` resolves, in the service, to the newest
 version of that image this host can run, pinned by digest; the session
@@ -217,6 +226,7 @@ stderr. Both forms exclude inline `--env` overrides.
 | `--environment <ENVIRONMENT_ID@REVISION_ID>` | -- | Exact saved revision for the shell command or approved image workload |
 | `-p`, `--network` | -- | With an image or saved image, as for `create` |
 | `--registry-ca`, `--registry-user` | -- | With `--image`, as for `create` |
+| `--mount`, `--workdir` | -- | With an image or saved image, as for `create`; a shell command takes neither |
 
 ### list
 

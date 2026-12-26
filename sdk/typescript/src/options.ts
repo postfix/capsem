@@ -1,4 +1,4 @@
-import type {EnvironmentRevisionReference, HistoryLayerFilter, HostLogSource, NetworkInfo, TimelineLayer} from './models/index.js';
+import type {EnvironmentRevisionReference, HistoryLayerFilter, HostLogSource, HostMount, NetworkInfo, TimelineLayer} from './models/index.js';
 import type {CallOptions} from './transport.js';
 
 export type VmSelector = {id: string; name?: never} | {name: string; id?: never};
@@ -16,6 +16,13 @@ export interface CreateOptions extends CallOptions {
   name?: string; cpus?: number; memory?: number;
   env?: Record<string, string>; labels?: Record<string, string>; networks?: readonly NetworkInfo[];
   image?: string; command?: readonly string[]; registry?: Registry;
+  /**
+   * Host folders the workload reads and changes in place, at most four. They need an image
+   * from `image`, `environment` or `from`. Linux only.
+   */
+  mounts?: readonly HostMount[];
+  /** Absolute directory in the workload where it starts; needs `image`. */
+  workdir?: string;
 }
 /** Managed ownership is always unnamed and ephemeral. */
 export type ManagedCreateOptions = Omit<CreateOptions, 'name' | 'follow_image_updates'> & {name?: never};

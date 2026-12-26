@@ -35,6 +35,15 @@ workload command, including values beginning with `--`.
 | `-p, --publish HOST:GUEST` | Publish a loopback port over vsock; host port 0 selects a free port. Requires an image. |
 | `--registry-user USER` | Registry username; password/token comes from `CAPSEM_REGISTRY_PASSWORD`. |
 | `--registry-ca PATH` | Additional PEM CA trusted for that registry pull only. |
+| `--mount HOST:GUEST[:ro]` | Repeatable, at most four. Share the host folder `HOST` with the workload at `GUEST`; `:ro` refuses writes. Requires an image, from `--image`, `--environment` or `--from`. Shell-only `capsem run` does not support it. Linux only. |
+| `--workdir PATH` | Absolute directory in the workload where it starts; it must exist. Requires `--image`. |
+
+`--mount` splits its value at the last `:`, after removing one trailing `:ro`.
+`~` and relative host paths are resolved on your computer. Mounts give the VM
+access to your files; read [which folders are refused or limited, and the
+risks](/guides/users/reuse-your-environment/#work-on-a-host-folder) before you
+allow writes. `capsem create` and `capsem run` print the service's warnings to
+standard error.
 
 Image references are catalog names from `capsem images`, `docker://IMAGE`
 for Docker Hub, or registry-qualified references. Admission policy still
@@ -60,7 +69,7 @@ Use the UI or SDK's VM stop operation when you want a retained VM shut down.
 | Command | Options / behavior |
 | --- | --- |
 | `capsem list` | `-q, --quiet`: IDs only. Alias: `capsem ls`. |
-| `capsem info VM` | Show VM details, including its boot, live policy and desired environment revisions when available. `--json` returns typed VM information. |
+| `capsem info VM` | Show VM details, including each mounted host folder with its target and mode, and its boot, live policy and desired environment revisions when available. `--json` returns typed VM information. |
 | `capsem logs VM` | Serial and process logs; `--tail N`. |
 | `capsem history VM` | `--tail N` defaults to 500; `--all`, `--search TEXT`, `--layer all\|exec\|audit`, `--json`. |
 | `capsem cp SRC DST` | Exactly one side is `VM:PATH`; the other is a local path. Download to `-` for stdout. |
@@ -69,7 +78,9 @@ Use the UI or SDK's VM stop operation when you want a retained VM shut down.
 | `capsem assets ensure [--json]` | Repair missing/corrupt runtime assets. |
 
 File transfer requires a running VM's security ledger. Relative paths select
-its workspace; exact guest path handling is specified by the file API.
+its workspace; exact guest path handling is specified by the file API. A
+transfer at or below a mounted folder's path is refused; use the folder on your
+computer.
 
 ## Give an agent access
 

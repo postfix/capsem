@@ -13,15 +13,16 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import time
 from pathlib import Path
 
 import pytest
 from helpers.constants import DEFAULT_CPUS, DEFAULT_RAM_MB
-from helpers.service import make_capsem_tmp_dir, vm_session_db_path
+from helpers.service import make_capsem_tmp_dir, vm_name, vm_session_db_path
 
 from tests.fixtures.oci.registry import grant_image, registry
-from tests.ironbank.kingslanding.test_run import service, wait_for
+from tests.ironbank.kingslanding.test_run import cli, environment, service, wait_for
 from tests.ironbank.kingslanding.test_workload_exec import run
 
 __all__ = ["service"]
@@ -474,3 +475,56 @@ def test_a_large_mount_delays_neither_the_workload_nor_its_record(service, folde
         made.stop(vm)
         rows = file_rows(service, client, vm)
         assert not [row for row in rows if row[1] in ("deleted", "overflow")], rows[:20]
+
+
+def test_the_cli_mounts_exactly_the_named_folders_and_keeps_them_over_a_stop(service, tmp_path):
+    """Names that a shell or an option parser could split or trim reach the VM
+    whole: the sibling without the trailing space is never the one mounted."""
+    root = make_capsem_tmp_dir("capsem-host-mounts-")
+    named = {"project ": "space", "a,b": "comma", "a:b": "colon", "caf\u00e9": "letters"}
+    for name in [*named, "project"]:
+        (root / name).mkdir()
+        (root / name / "name.txt").write_text(f"[{name}]")
+    sibling = checksum(root / "project")
+
+    def capsem(*arguments):
+        ran = subprocess.run(cli(service, *arguments), env=environment(service), capture_output=True,
+                             timeout=240, check=False)
+        assert ran.returncode == 0, (arguments, ran.stdout, ran.stderr)
+        return ran.stdout.decode()
+
+    options = ["--workdir", "/workspace/space"]
+    for name, target in named.items():
+        options += ["--mount", f"{root / name}:/workspace/{target}" + (":ro" if target == "letters" else "")]
+    try:
+        with registry(tmp_path, image_config=IMAGE_CONFIG) as (reference, certificate, _):
+            grant_image(service.home_dir, reference)
+            name = vm_name("cli-mounts")
+            vm = capsem("create", "-n", name, "--ram", str(DEFAULT_RAM_MB // 1024), "--cpu", str(DEFAULT_CPUS),
+                        *options, "--registry-ca", str(certificate), "--image", reference).split()[0]
+            client = service.client()
+            try:
+                running(client, vm)
+                assert capsem("exec", name, "pwd") == "/workspace/space\n"
+                seen = capsem("exec", name, "cd /workspace && cat space/name.txt comma/name.txt "
+                                            "colon/name.txt letters/name.txt")
+                assert seen == "".join(f"[{name}]" for name in named), seen
+                capsem("exec", name, "echo from-the-vm > made.txt")
+                assert (root / "project " / "made.txt").read_text() == "from-the-vm\n"
+                information = capsem("info", name)
+                assert f"{root / 'a:b'} -> /workspace/colon (read-write)" in information, information
+                assert f"{root / list(named)[-1]} -> /workspace/letters (read-only)" in information, information
+
+                assert "error" not in client.post(f"/vms/{vm}/stop", {}, timeout=60)
+                (root / "project " / "made.txt").write_text("edited while stopped\n")
+                capsem("resume", name)
+                running(client, vm)
+                assert capsem("exec", name, "pwd; cat made.txt") == "/workspace/space\nedited while stopped\n"
+                capsem("exec", name, "echo again > made.txt")
+                assert (root / "project " / "made.txt").read_text() == "again\n"
+            finally:
+                client.delete(f"/vms/{vm}/delete")
+        assert checksum(root / "project") == sibling
+        assert (root / "project " / "made.txt").read_text() == "again\n"
+    finally:
+        shutil.rmtree(root, ignore_errors=True)

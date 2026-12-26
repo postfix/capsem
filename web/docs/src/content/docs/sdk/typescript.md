@@ -150,6 +150,13 @@ export interface CreateOptions extends CallOptions {
     image?: string;
     command?: readonly string[];
     registry?: Registry;
+    /**
+     * Host folders the workload reads and changes in place, at most four. They need an image
+     * from `image`, `environment` or `from`. Linux only.
+     */
+    mounts?: readonly HostMount[];
+    /** Absolute directory in the workload where it starts; needs `image`. */
+    workdir?: string;
 }
 
 /** Managed ownership is always unnamed and ephemeral. */

@@ -212,6 +212,108 @@ mod against_the_service {
     }
 
     #[tokio::test]
+    async fn the_overview_command_sends_its_mount_and_start_directory() {
+        let service = FakeService::start();
+        service.route("POST", "/vms/create", 200, created("vm-1")).route(
+            "GET",
+            "/vms/vm-1/container",
+            200,
+            json!({"state": "running", "image": "claude-code"}),
+        );
+        let command = args(&[
+            "-n",
+            "my-app",
+            "--workdir",
+            "/workspace/my-app",
+            "--mount",
+            "~/src/my-app:/workspace/my-app",
+            "--image",
+            "claude-code",
+        ]);
+        create(&service.client, &command).await.unwrap();
+        let body = service.find("POST", "/vms/create")[0].json();
+        let home = std::env::var("HOME").unwrap();
+        assert_eq!(
+            body["mounts"],
+            json!([{"source": format!("{home}/src/my-app"), "target": "/workspace/my-app", "read_only": false}])
+        );
+        assert_eq!(body["container"]["workdir"], "/workspace/my-app");
+    }
+
+    #[tokio::test]
+    async fn a_mount_needs_a_workload_and_a_start_directory_needs_an_image() {
+        const SELECTED: &str = "00000000-0000-4000-8000-000000000001@00000000-0000-4000-8000-000000000002";
+        let service = FakeService::start();
+        for (argv, expected) in [
+            (vec!["--mount", "/src:/workspace/app"], "--mount needs --image"),
+            (vec!["--workdir", "/workspace/app"], "--workdir needs --image"),
+            (
+                vec!["--from", "base", "--workdir", "/workspace/app"],
+                "--workdir needs --image",
+            ),
+        ] {
+            let error = create(&service.client, &args(&argv)).await.unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{argv:?}: {error:#}");
+        }
+        assert!(service.calls().is_empty(), "{:?}", service.calls());
+        let refused = Cli::try_parse_from(["capsem", "create", "--environment", SELECTED, "--workdir", "/w"]);
+        assert!(refused.is_err(), "a saved environment cannot take a start directory");
+    }
+
+    #[tokio::test]
+    async fn a_saved_environment_and_a_clone_source_take_mounts_without_an_image() {
+        const SELECTED: &str = "00000000-0000-4000-8000-000000000001@00000000-0000-4000-8000-000000000002";
+        let service = FakeService::start();
+        let selection = json!({"id":"vm-1","generation":null,"running":false,"environment":null});
+        service
+            .route(
+                "GET",
+                "/vms/base/readiness",
+                200,
+                json!({"selection":selection,"startup_timeout_seconds":0}),
+            )
+            .route(
+                "GET",
+                "/environments/00000000-0000-4000-8000-000000000001/revisions/00000000-0000-4000-8000-000000000002/readiness",
+                200,
+                json!({"environment": {"environment_id": "00000000-0000-4000-8000-000000000001",
+                    "revision_id": "00000000-0000-4000-8000-000000000002"}, "startup_timeout_seconds": 0}),
+            )
+            .route("POST", "/vms/create", 200, created("vm-2"));
+        for source in [["--environment", SELECTED], ["--from", "base"]] {
+            let mut argv = source.to_vec();
+            argv.extend(["--mount", "/src/a:/workspace/a", "--mount", "/src/b:/opt/b:ro"]);
+            create(&service.client, &args(&argv)).await.unwrap();
+        }
+        for request in service.find("POST", "/vms/create") {
+            assert_eq!(
+                request.json()["mounts"],
+                json!([
+                    {"source": "/src/a", "target": "/workspace/a", "read_only": false},
+                    {"source": "/src/b", "target": "/opt/b", "read_only": true}
+                ])
+            );
+        }
+        assert_eq!(service.find("POST", "/vms/create").len(), 2);
+    }
+
+    #[test]
+    fn the_help_text_says_where_the_mount_options_go() {
+        let help = Cli::try_parse_from(["capsem", "create", "--help"])
+            .err()
+            .unwrap()
+            .to_string();
+        let help = help.split_whitespace().collect::<Vec<_>>().join(" ");
+        for expected in [
+            "--mount <HOST:GUEST[:ro]>",
+            "--workdir <PATH>",
+            "--mount and --workdir go before --image",
+        ] {
+            assert!(help.contains(expected), "{expected}: {help}");
+        }
+    }
+
+    #[tokio::test]
     async fn create_and_fork_reject_malformed_labels_and_dispatch_fork_labels() {
         let service = FakeService::start();
         let mut sandbox = capsem_api::SandboxInfo::new("vm-1".into(), 1, capsem_api::VmLifecycleState::Running, true);

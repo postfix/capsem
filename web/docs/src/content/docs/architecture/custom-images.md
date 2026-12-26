@@ -109,8 +109,10 @@ which says `passed` or `not run`.
 
 The workload's root filesystem is an overlay: the image's unpacked root is the
 read-only lower layer, and the session's own layer is the writable upper.
-Everything the workload writes outside `/workspace` and the image's declared
-volumes -- `$HOME`, installed packages, configuration -- lands in that layer.
+Everything the workload writes outside `/workspace`, `/home`, its mounted host
+folders and the image's declared volumes -- installed packages, system
+configuration -- lands in that layer. `/home`, and with it the user's `$HOME`,
+is in the session workspace.
 
 The layer lives on the session's system disk, not in the image, so it follows
 the session:
@@ -126,6 +128,20 @@ Because the layer records whole files and deletions only (no overlay index,
 redirects or metadata-only copies), it applies over any image: an image
 upgrade keeps the agent's login, history and installed tools. A file the
 session changed shadows the new image's version of it.
+
+### Start Directory and Mounts
+
+`--workdir` starts the workload in another directory than the image's. The
+directory must exist and must not be reached through a link; a path below a
+temporary folder such as `/tmp` is refused unless a mount is there.
+
+`--mount` shows a [host folder](/guides/users/reuse-your-environment/#work-on-a-host-folder)
+in the workload. A target must be an absolute path outside the system folders. It
+cannot equal or contain the workload user's home, or a volume that the image
+declares outside `/home`, and it cannot cross a link. For an image with the
+Antigravity workspace policy, it also cannot overlap that workspace's `scratch`
+folder. A mount over a folder that holds tools, such as `/home/capsem/.local`,
+hides them.
 
 ### Runtime Packages
 
@@ -263,9 +279,11 @@ Example corp payload:
 ```toml
 refresh_policy = "24h"
 
-[corp_rule_files]
+[rule_files]
 enforcement = "corp/enforcement.toml"
 sigma = "corp/detection.yaml"
+
+[corp_rule_files]
 sigma_output_endpoint = "https://siem.example.invalid/capsem/sigma"
 open_telemetry = "https://otel.example.invalid"
 remote_enforcement = "https://security.example.invalid/capsem/enforcement"

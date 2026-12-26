@@ -40,6 +40,26 @@ isolated installations; they do not select a remote SDK endpoint.
 
 These preferences do not grant worker permissions or override security rules.
 
+## Host folder mounts
+
+`vm.mounts.access` controls whether a new or resumed VM may mount host folders.
+
+| Value | Effect |
+| --- | --- |
+| `allowed` | Default. Read-write and read-only mounts. |
+| `read_only` | A writable mount is refused, not changed to read-only. |
+| `forbidden` | Every mount is refused. |
+
+A corporate value overrides the user's. In `corp.toml`:
+
+```toml
+[settings]
+"vm.mounts.access" = { value = "read_only", modified = "2026-01-01T00:00:00Z" }
+```
+
+A settings or corporate file that cannot be read, a `CAPSEM_CORP_CONFIG` that
+names a missing file, or an unknown value refuses the mount. A change applies at a VM's next start; a running VM keeps its mounts.
+
 ## Runtime policy
 
 Use **Settings → Environments** for custom sandbox rules. Capsem refuses

@@ -17,6 +17,11 @@ VirtioFS exposes a POSIX-compatible shared mount between host and guest. The gue
 | Host VirtioFS server | Trusted | Must validate all requests, enforce limits, never trust guest input |
 | Shared directory | Guest-writable through VirtioFS | Every host access must remain beneath the already-open workspace descriptor |
 
+A VM with [host folder mounts](/architecture/host-isolation/#host-folder-mounts)
+has one more share for each mounted folder. The guest can read everything in it
+and, unless it is read-only, change or delete everything in it. The protections
+below apply to each share, with the folder as its root.
+
 ## Path Traversal Protection
 
 Every FUSE LOOKUP resolves a single path component (filename) under a parent inode. The host validates names and paths at two levels:

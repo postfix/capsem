@@ -68,3 +68,26 @@ fn session_blocked_reason_stays_quiet_for_a_healthy_session() {
     resumable.can_resume = true;
     assert_eq!(session_blocked_reason(&resumable), None);
 }
+
+#[test]
+fn info_shows_each_mount_with_its_source_target_and_mode() {
+    let mut vm = session(client::VmLifecycleState::Running);
+    assert!(mount_lines(&vm.mounts).is_empty(), "a VM without mounts shows nothing");
+    let mount = |source: &str, target: &str, read_only| capsem_api::HostMount {
+        source: source.into(),
+        target: target.into(),
+        read_only,
+    };
+    vm.mounts = vec![
+        mount("/home/op/src/my app", "/workspace/my-app", false),
+        mount("/home/op/docs", "/opt/docs", true),
+    ];
+    assert_eq!(
+        mount_lines(&vm.mounts),
+        [
+            "Mounts:",
+            "  /home/op/src/my app -> /workspace/my-app (read-write)",
+            "  /home/op/docs -> /opt/docs (read-only)",
+        ]
+    );
+}

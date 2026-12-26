@@ -175,3 +175,37 @@ async fn expose_asks_the_service_for_each_mapping_and_stops_at_a_refusal() {
         json!({"guest_port": 9099, "host_port": 9099, "target": "container", "access": "loopback_tcp"})
     );
 }
+
+#[tokio::test]
+async fn provision_prints_each_warning_of_the_new_vm() {
+    let service = FakeService::start();
+    let warned = "/home/op/.claude is mounted writable.";
+    service
+        .once(
+            "POST",
+            "/vms/create",
+            200,
+            json!({"id": "vm-1", "name": "vm-1", "status": "Running", "available_actions": [],
+                "warnings": [warned, "second"]}),
+        )
+        .route(
+            "POST",
+            "/vms/create",
+            200,
+            json!({"id": "vm-2", "name": "vm-2", "status": "Running", "available_actions": []}),
+        );
+    let mut printed = Vec::new();
+    let request = ProvisionRequest::default();
+    provision_reporting(&service.client, &request, &mut printed)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(printed.clone()).unwrap(),
+        format!("Warning: {warned}\nWarning: second\n")
+    );
+    printed.clear();
+    provision_reporting(&service.client, &request, &mut printed)
+        .await
+        .unwrap();
+    assert!(printed.is_empty(), "{printed:?}");
+}

@@ -61,6 +61,11 @@ pub struct CreateOptions {
     pub image: Option<String>,
     pub command: Vec<String>,
     pub registry: Option<Registry>,
+    /// Host folders the workload reads and changes in place, at most four. They
+    /// need an image from `image`, `environment` or `from`. Linux only.
+    pub mounts: Vec<crate::models::HostMount>,
+    /// Absolute directory in the workload where it starts; needs `image`.
+    pub workdir: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]

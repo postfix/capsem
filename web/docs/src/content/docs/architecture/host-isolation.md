@@ -206,6 +206,42 @@ links, and the final timestamp operation does not follow a link. Archive tools
 such as `cp -a` can therefore preserve guest-visible metadata without giving
 the guest-facing owner path authority over the host.
 
+## Host folder mounts
+
+A mount is the path from the guest to host files outside the session. Only the
+operator can request one: any program that holds the gateway's access token. A
+delegated agent and a saved environment cannot.
+
+Each mount is one more VirtioFS share, tagged `capsem-mount-0` to
+`capsem-mount-3`, so a VM has four at most. The set is fixed at boot. The service
+resolves each folder once, applies the source rules, and opens it. The VM process
+receives the path with the folder's device and inode numbers, grants it in its
+sandbox, and refuses to boot if the numbers differ. A `:ro` mount is read-only
+in the host's file server, so guest root cannot remount it writable. Mode and
+timestamp changes go to the service with a share number, never a host path, and a
+mount never gets the set-user-ID bit, nor the set-group-ID bit on a file.
+
+Overlap rules keep one mount from changing, or renaming the root of, another:
+
+- Within one VM, two folders that are equal or contain each other are refused if
+  either is writable.
+- Two running VMs cannot mount a folder and one inside it if the outer mount is
+  writable. Both may mount the same folder.
+
+The rules do not see another view of a folder made with a bind mount, and two
+services with different run directories do not know each other's mounts. Two
+compromised VMs that share a writable folder can lead one VM's file server to
+anything that its own sandbox allows, so share writable folders only between VMs
+that trust each other.
+
+Mounts are refused on macOS. Apple's framework serves the share there, and
+whether file modes, file ownership and the swapped-folder check hold has not been
+tested.
+
+The guide to [working on a host
+folder](/guides/users/reuse-your-environment/#work-on-a-host-folder) lists the
+refused folders and the risks to the operator.
+
 ## Shared proxy engine
 
 VM interception and the standalone model API are transport adapters around the

@@ -1,7 +1,7 @@
 //! `capsem create`: a VM, kept when named, and with `--image` an OCI image's
 //! workload started detached in it.
 
-use anyhow::Result;
+use anyhow::{ensure, Result};
 
 use crate::client::{self, ApiResponse, ForkRequest, ForkResponse, GatewayClient, ProvisionRequest, ProvisionResponse};
 use crate::container_image::{self, ImageArgs, Workload};
@@ -12,7 +12,7 @@ use capsem_api::ContainerState;
 pub(super) struct CreateArgs {
     /// Exact saved environment revision: ENVIRONMENT_ID@REVISION_ID
     #[arg(long, value_name = "ENVIRONMENT_ID@REVISION_ID", value_parser = environment_reference,
-          conflicts_with_all = ["env", "image", "registry_ca", "registry_user"])]
+          conflicts_with_all = ["env", "image", "workdir", "registry_ca", "registry_user"])]
     pub environment: Option<capsem_api::environments::EnvironmentRevisionReference>,
     /// Follow the current saved environment's approved automatic image policy.
     #[arg(long, requires = "environment", conflicts_with = "from")]
@@ -40,7 +40,8 @@ pub(super) struct CreateArgs {
     #[arg(long = "network")]
     pub network: Vec<String>,
     #[command(flatten)]
-    pub image: ImageArgs,
+    /// Boxed so that `create` stays close in size to the other commands.
+    pub image: Box<ImageArgs>,
 }
 
 pub(super) async fn create(client: &GatewayClient, args: &CreateArgs) -> Result<()> {
@@ -51,6 +52,12 @@ pub(super) async fn create(client: &GatewayClient, args: &CreateArgs) -> Result<
     } else {
         Workload::of(&args.image, &args.env)?
     };
+    // A clone source brings its image and a saved environment may name one;
+    // otherwise there is no workload to show a folder in.
+    ensure!(
+        args.image.mounts.is_empty() || workload.is_some() || args.environment.is_some() || args.from.is_some(),
+        "--mount needs --image, --environment or --from"
+    );
     // Resolve the environment before reading the image's registry inputs.
     let env = match workload {
         None => client::parse_env_vars(&args.env)?,
@@ -67,6 +74,7 @@ pub(super) async fn create(client: &GatewayClient, args: &CreateArgs) -> Result<
         labels,
         from: args.from.clone(),
         networks: args.network.clone(),
+        mounts: args.image.mounts.clone(),
         container: match &workload {
             Some(workload) => Some(workload.spec(false).await?),
             None => None,

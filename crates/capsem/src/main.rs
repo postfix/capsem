@@ -17,6 +17,7 @@ use gateway_runtime::{
     LocalGatewayCredentials,
 };
 mod grouped_help;
+mod host_mount;
 mod image_commands;
 use grouped_help::GROUPED_HELP;
 mod network_commands;
@@ -35,7 +36,6 @@ mod support;
 mod support_bundle;
 mod uninstall;
 mod update;
-
 #[cfg(test)]
 static TEST_ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

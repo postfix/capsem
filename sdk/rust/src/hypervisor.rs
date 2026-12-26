@@ -117,6 +117,9 @@ impl Hypervisor {
         if options.image.is_none() && (!options.command.is_empty() || options.registry.is_some()) {
             return Err(Error::InvalidInput("container command and registry require an image"));
         }
+        if options.image.is_none() && options.workdir.is_some() {
+            return Err(Error::InvalidInput("workdir requires an image"));
+        }
         if let Some(environment) = &options.environment {
             environment.validate().map_err(Error::InvalidInput)?;
             if options.env.is_some() || options.image.is_some() {
@@ -135,7 +138,7 @@ impl Hypervisor {
                     env: options.env.unwrap_or_default().into_iter().collect(),
                     registry: options.registry.map(Into::into),
                     attach: false,
-                    workdir: None,
+                    workdir: options.workdir,
                 }),
             ),
             Some(_) => return Err(Error::InvalidInput("image must be a nonempty string")),
@@ -157,6 +160,7 @@ impl Hypervisor {
             labels: options.labels,
             networks: options.networks.into_iter().map(|network| network.name).collect(),
             container,
+            mounts: options.mounts,
             ..Default::default()
         })
     }

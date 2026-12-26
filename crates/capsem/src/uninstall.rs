@@ -88,14 +88,8 @@ pub async fn run_uninstall(yes: bool) -> Result<()> {
         }
     }
 
-    // Remove the capsem home entirely. Overlayfs workdirs under sessions/*/work
-    // end up with mode 000 while the VM is running; chmod the tree back to 0o700
-    // so remove_dir_all can traverse it.
     println!("Removing {}...", capsem_dir.display());
-    restore_perms(&capsem_dir);
-    if let Err(e) = std::fs::remove_dir_all(&capsem_dir) {
-        eprintln!("Warning: failed to remove {}: {}", capsem_dir.display(), e);
-    }
+    remove_capsem_home(&capsem_dir);
 
     // Remove macOS logs (always under the real user $HOME, not CAPSEM_HOME).
     if let Ok(home) = std::env::var("HOME") {
@@ -107,6 +101,17 @@ pub async fn run_uninstall(yes: bool) -> Result<()> {
 
     println!("Capsem uninstalled.");
     Ok(())
+}
+
+/// Remove the Capsem folder and everything in it. Neither step follows a link,
+/// so the host folders its VMs had mounted keep their contents.
+fn remove_capsem_home(capsem_dir: &std::path::Path) {
+    // Overlayfs workdirs under sessions/*/work end up with mode 000 while the VM
+    // is running; chmod the tree back to 0o700 so remove_dir_all can traverse it.
+    restore_perms(capsem_dir);
+    if let Err(e) = std::fs::remove_dir_all(capsem_dir) {
+        eprintln!("Warning: failed to remove {}: {}", capsem_dir.display(), e);
+    }
 }
 
 /// Recursively chmod directories to 0o700 so remove_dir_all can traverse
@@ -126,3 +131,6 @@ fn restore_perms(root: &std::path::Path) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

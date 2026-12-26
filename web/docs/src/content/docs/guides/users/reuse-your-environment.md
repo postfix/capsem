@@ -1,11 +1,11 @@
 ---
 title: Configure and reuse your environment
-description: How do I choose an image, retain my tools and files, and duplicate a VM?
+description: How do I choose an image, retain my tools and files, work on a host folder, and duplicate a VM?
 ---
 
 This guide explains how to choose a VM's image and resources, decide whether
 to keep it, and reuse its tools and files. It covers temporary VMs, suspension,
-and independent copies of a prepared VM. The examples assume
+independent copies of a prepared VM, and working on a folder of your computer. The examples assume
 [Capsem is installed](/getting-started/installation/).
 
 ## Choose an image for your VM
@@ -271,6 +271,140 @@ do not change the original. To create from a saved environment while selecting
 another image, use `capsem create --from my-work -n next-work --image codex-cli`.
 The clone preserves the workspace and image volumes; the selected image supplies
 its software.
+
+## Work on a host folder
+
+Instead of copying files with `capsem cp`, you can give a VM with an image the
+folder itself. Both sides read and change the same files. Folder mounts work on
+Linux only; on macOS the request is refused.
+
+```sh
+capsem create -n my-app --workdir /workspace/my-app \
+  --mount ~/src/my-app:/workspace/my-app --image claude-code
+capsem shell my-app
+```
+
+`--mount HOST:GUEST` shows the folder `HOST` of your computer at the path
+`GUEST` in the VM's workload. `--workdir` is the directory where the workload
+starts; it must exist there. Put both options before `--image`. A change on one
+side appears on the other within about a second.
+
+Add `:ro` to refuse every write from the VM:
+
+```sh
+capsem create -n review --mount ~/src/my-app:/workspace/my-app:ro --image claude-code
+```
+
+Repeat `--mount` for up to four folders. The host folder may have any name; quote
+it if it has spaces, as in `"$HOME/my app:/workspace/my-app"`. Below
+`/workspace` and `/home`, the path in the VM may use only ASCII letters, digits,
+`.`, `_` and `-`.
+
+`capsem info my-app` lists each folder, where it appears, and whether it is
+read-only. The mounts and the start directory stay in effect after stop and
+resume. They are set when the VM is created and cannot be changed afterward.
+Deleting the VM leaves the folder and its contents in place.
+
+`capsem fork` does not copy mounts. To give a copy its project folder, create it
+from the original and name the folder:
+
+```sh
+capsem create --from my-app -n experiment \
+  --mount ~/src/my-app-experiment:/workspace/my-app
+```
+
+`capsem cp` cannot write to or read from a mounted path; use the folder on your
+computer.
+
+Tools that you install globally stay in the VM. Dependencies that a tool installs
+inside the project, such as `node_modules` or `.venv`, are written to your
+folder. They are built for Linux and may not work on another platform, so use
+separate checkouts if both sides must build.
+
+### Before you allow writes
+
+A writable mount lets programs in the VM act on your computer's files. Name only
+a folder whose whole contents you are willing to hand over.
+
+- The agent can change or delete everything in the folder, including `.git`, and
+  read every secret stored there. Anyone who can run commands in the VM can read
+  the folder, including an agent that uses Capsem's MCP server.
+- Hooks and scripts that the agent changes run on your computer when you run
+  them. A changed `.git/config` can make `git status` run a command, also when an
+  editor or a shell prompt calls it. To avoid this, mount `:ro`, or mount a
+  separate clone and do not run Git in it on your computer.
+- Mount an agent's settings folder, such as `~/.claude`, with `:ro`: a hook added
+  there runs on your computer in every project.
+- Links that lead out of the folder do not work in the VM, but the agent can
+  create them, and programs on your computer may follow them.
+- A file with a hard link outside the folder changes there too.
+- Share a writable folder only between VMs that trust each other.
+
+### Folders Capsem refuses or limits
+
+Capsem checks the folder itself, the folders it contains and the folders that
+contain it. It mounts only folders that you own.
+
+| Folder | What Capsem does |
+| --- | --- |
+| `/`, your home folder and its parents | Refused |
+| Capsem's own folders: `~/.capsem`, its run and assets directories | Refused |
+| Secrets and browser profiles: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.kube`, `~/.docker`, `~/.config/gcloud`, `~/.config/gh`, `~/.password-store`, `~/.local/share/keyrings`, `~/Library/Keychains`, `~/.mozilla`, `~/.config/google-chrome`, `~/.config/chromium`, the Chrome and Firefox folders in `~/Library/Application Support` | Refused, also a folder inside one or around one, such as `~/.config` |
+| Folders your computer runs from: `~/.config/autostart`, `~/.config/systemd`, `~/Library/LaunchAgents`, `~/.config/git`, `~/.config/fish`, `~/.local/bin` | Read-only only: add `:ro` |
+| A folder that holds a Capsem settings, corporate or rule file, or a program that Capsem runs | Read-only only: add `:ro` |
+| `~/.claude`, `~/.codex`, `~/.gemini` and folders inside them | Writable, with a warning |
+
+The list is fixed and not complete. It does not find secrets inside a project,
+and it does not recognize another view of a listed folder made with a bind mount
+or `bindfs`.
+
+Capsem also refuses a target in a system folder such as `/etc` or `/usr`, a
+target that would hide the user's home or data stored by the image, and a target
+that crosses a link. Two mounts of one VM cannot overlap if one is writable, and
+two running VMs cannot mount a folder and one inside it if the outer mount is
+writable. Two VMs may mount the same folder.
+
+### While the VM uses the folder
+
+- Do not rename or move the folder. The VM gets errors for its files and does not
+  start again until the folder is back at its path.
+- Open a database, such as SQLite, from one side only. File locks do not work
+  between your computer and a VM, or between VMs.
+- A linked Git worktree or a submodule does not work by itself; mount the main
+  checkout.
+- Files whose names are not UTF-8 cannot be opened in the VM.
+- Programs that wait for file change events, such as hot reload, may miss a
+  change made on the other side. Use their polling mode.
+- Do not mount a network folder. If it becomes unavailable, Capsem may not start
+  again until the folder is back or the computer is restarted.
+- A file system mounted inside the folder is visible to the VM, and the
+  free-space reserve does not cover it.
+- Run one Capsem service per user. A second service with its own run directory
+  does not see the first one's mounts.
+
+### What the ledger records
+
+The VM's [session ledger](/reference/telemetry/) records file changes in mounted
+folders, including the edits you make on your computer. A change that is undone
+between two scans does not appear, and a large folder lengthens the time between
+scans. A `file` record with the action `overflow` marks a gap:
+
+| `overflow` record | Meaning |
+| --- | --- |
+| Empty path, with a count | More changes than one scan records; the rest follow |
+| A folder, no count | The folder could not be read |
+| A mount's path, no count | The mounted folder did not answer in time |
+
+### Forbid or limit mounts
+
+An administrator sets `vm.mounts.access` in `corp.toml` to `allowed` (the
+default), `read_only` or `forbidden`; see the
+[configuration reference](/reference/configuration/#host-folder-mounts). A
+stricter value applies at a VM's next start, not to a running VM.
+
+Before you install an older Capsem version, stop VMs that have mounts and create
+them again afterward. An older version starts them without the folder and without
+an error.
 
 ## Check what you kept
 
