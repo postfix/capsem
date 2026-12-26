@@ -95,15 +95,16 @@ def directory(parent, name, owner=None, create=False):
         os.close(fd)
 
 
-def publish(folder, name, content):
+def publish(folder, name, content, *, mode=0o600):
     """Create the marker `name` below the held `folder`, whole or not at all,
     and durably. A stop in the middle leaves only the temporary name, which the
     next launch writes again."""
     temporary = f"{name}.new"
     descriptor = os.open(
-        temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, mode, dir_fd=folder
     )
     with os.fdopen(descriptor, "wb") as output:
+        os.fchmod(output.fileno(), mode)
         output.write(content)
         output.flush()
         os.fsync(output.fileno())

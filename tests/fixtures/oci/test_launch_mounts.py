@@ -379,16 +379,31 @@ def test_a_launch_runs_with_its_mounts_or_not_at_all(guest, tmp_path, monkeypatc
     monkeypatch.setattr(launcher, "published_root", lower)
     monkeypatch.setattr(launcher, "mount_layer", lambda _lower: None)
     monkeypatch.setattr(launcher, "idmap_workspace", kernel.idmap)
-    monkeypatch.setattr(launcher.subprocess, "Popen", Workload)
+    monkeypatch.setattr(launcher, "subprocess", type("Subprocess", (), {"Popen": Workload}))
+    published = []
+    replace = launcher.os.replace
+
+    def observe(source, target, **kwargs):
+        if target == launcher.FAILED:
+            directory = Path(launcher.os.readlink(f"/proc/self/fd/{kwargs['dst_dir_fd']}"))
+            temporary = directory / source
+            assert source == f"{launcher.FAILED}.new" and not (directory / target).exists()
+            published.append((temporary.read_text(), stat.S_IMODE(temporary.stat().st_mode)))
+        return replace(source, target, **kwargs)
+
+    monkeypatch.setattr(launcher.os, "replace", observe)
     if failure is None:
         assert launcher.run(stage) == 0
         assert ran == [("/opt/project", "/opt/project")]
         assert not (stage / "failed").exists()
+        assert published == []
     else:
         with pytest.raises(guest.MountError):
             launcher.run(stage)
         target = {"mount": "/opt/project: no such tag", "workdir": "/opt/missing: "}[failure]
-        assert (stage / "failed").read_text().startswith(f"startup mount {target}")
+        marker = stage / "failed"
+        assert marker.read_text().startswith(f"startup mount {target}")
+        assert published == [(marker.read_text(), 0o644)]
         assert ran == [] and not (stage / "ready").exists()
     assert not runtime.exists()
     if failure != "mount":

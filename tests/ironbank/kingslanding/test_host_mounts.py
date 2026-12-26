@@ -169,10 +169,8 @@ def test_a_guest_changes_a_writable_share_and_nothing_in_a_read_only_one(service
 
 
 #: The pinned image's own configuration, run as a user that is not root.
-IMAGE_CONFIG = {
-    **json.loads((Path(__file__).parents[2] / "fixtures/oci/redis-config.json").read_text()),
-    "User": "1000:1000",
-}
+IMAGE_CONFIG = json.loads((Path(__file__).parents[2] / "fixtures/oci/redis-config.json").read_text())
+IMAGE_CONFIG.update(User="1000:1000", Env=[*IMAGE_CONFIG["Env"], "HOME=/home/app"])
 
 
 def checksum(folder):

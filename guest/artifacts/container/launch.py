@@ -425,6 +425,14 @@ def clear_launch_markers(stage):
         (stage / marker).unlink(missing_ok=True)
 
 
+def publish_stage_marker(stage, name, content):
+    descriptor = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        publish(descriptor, name, content, mode=0o644)
+    finally:
+        os.close(descriptor)
+
+
 def launch_ended(stage, code):
     """runc returned. A workload that never started is a failed launch, which
     the service reports instead of waiting for it to start; one that started
@@ -1106,7 +1114,7 @@ def run(stage, detached=False):
         # would only be reported as not started.
         reason = "".join(c if c.isprintable() else " " for c in f"{error.target}: {error.reason}")
         with contextlib.suppress(OSError):
-            (stage / FAILED).write_text(f"startup mount {reason}\n")
+            publish_stage_marker(stage, FAILED, f"startup mount {reason}\n".encode())
         raise
     finally:
         # The merged overlay releases its lower before the published-root
