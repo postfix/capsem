@@ -213,7 +213,7 @@ def test_a_file_on_the_way_to_a_target_is_refused(guest):
 
 def test_a_link_hidden_by_a_temporary_folder_does_not_matter(guest, tmp_path):
     (guest.merged / "tmp").mkdir()
-    (guest.merged / "tmp/project").symlink_to(tmp_path)
+    (guest.merged / "tmp" / "project").symlink_to(tmp_path)
     assert guest.bound("/tmp/project")
 
 
