@@ -511,12 +511,17 @@ pub enum FileAction {
     Imported,
     Exported,
     /// Not a change to a path: the marker a watcher writes when it could not
-    /// record every change it saw in one window.
+    /// record every change in one window.
     ///
     /// A gap in the file rail is itself forensic evidence and has to be in the
-    /// ledger, not only in a log line nobody keeps. The row carries an empty
-    /// `path` and the number of events it stands for in `size`, so a reader
-    /// scanning the rail in time order sees exactly where the record thins.
+    /// ledger, not only in a log line nobody keeps, so a reader scanning the
+    /// rail in time order sees exactly where the record thins. Its two causes
+    /// are told apart by `size`:
+    ///
+    /// - more changes than one window records: an empty `path`, and in `size`
+    ///   the number of changes held back;
+    /// - a folder that could not be read: its `path` (empty for the watched
+    ///   root) and no `size`. No further row follows until it could be read.
     Overflow,
 }
 
