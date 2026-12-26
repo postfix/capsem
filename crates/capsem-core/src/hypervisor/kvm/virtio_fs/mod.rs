@@ -761,6 +761,9 @@ mod budget_tests;
 #[path = "tests/containment.rs"]
 mod containment_tests;
 #[cfg(test)]
+#[path = "tests/exclusive_create.rs"]
+mod exclusive_create_tests;
+#[cfg(test)]
 #[path = "tests/metadata.rs"]
 mod metadata_tests;
 #[cfg(test)]

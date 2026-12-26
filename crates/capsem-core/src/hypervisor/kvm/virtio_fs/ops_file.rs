@@ -177,7 +177,16 @@ impl FuseProcessor {
             None => return fuse::error_response(header.unique, -libc::EINVAL),
         };
 
+        // O_EXCL promises that the guest made the file, so an existing name of
+        // any type, a link included, refuses it. The host can add the name after
+        // the guest's own lookup. A name that appears after this lookup is
+        // refused by `create_new` below.
         let ino = match self.inodes.lookup(header.nodeid, name) {
+            Ok(i) if create_in.flags as i32 & libc::O_EXCL != 0 => {
+                // The guest gets no entry, so drop the reference just taken.
+                self.inodes.forget(i, 1);
+                return fuse::error_response(header.unique, -libc::EEXIST);
+            }
             Ok(i) => i,
             Err(errno) if errno != libc::ENOENT => return fuse::error_response(header.unique, -errno),
             Err(_) => {
