@@ -12,7 +12,9 @@
 //! filesystem. The monitor records symlinks as metadata and never follows
 //! them. The descriptor-relative walk starts from the workspace opened in
 //! the host-owned session directory. It records file metadata without
-//! opening file contents. `tests/citadel/test_fs_monitor_has_no_exclusions.py` refuses
+//! opening file contents. A part of the tree it cannot read keeps its last
+//! recorded state and is named in an `overflow` row.
+//! `tests/citadel/test_fs_monitor_has_no_exclusions.py` refuses
 //! that watcher and that setting by name, which is why this paragraph spells
 //! neither.
 //!
@@ -21,14 +23,19 @@
 //! ephemeral and later grows to a 100k-file install re-adapts on the next
 //! cycle instead of keeping the interval it was born with.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ffi::OsStr;
+use std::io;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::mpsc;
 use tracing::{debug, info, warn};
 
-use capsem_foundation::unix::contained::{ContainedDir, ContainedEntry, EntryKind};
+use capsem_foundation::unix::contained::{
+    is_not_directory, is_symlink_refusal, ContainedDir, ContainedEntry, EntryKind,
+};
 use capsem_logger::{DbWriter, FileAction, FileEvent, FileKind};
 
 use crate::net::ai_traffic::TraceState;
@@ -115,48 +122,138 @@ impl SnapshotEntry {
     }
 }
 
+/// A folder that could not be read, and why.
+type UnreadFolder = (String, Arc<io::Error>);
+
+/// The parts of the tree one walk could not look at.
+#[derive(Default)]
+struct Unread {
+    /// Folders that could not be opened, or listed to the end, and why.
+    folders: HashMap<String, Arc<io::Error>>,
+    /// Entries that were listed and could not be examined, and why.
+    entries: HashMap<String, Arc<io::Error>>,
+}
+
+impl Unread {
+    /// Whether the walk may have missed `path`, rather than found it gone.
+    fn hides(&self, path: &str) -> bool {
+        let mut above = std::iter::successors(Some(path), |path| (!path.is_empty()).then(|| parent_of(path))).skip(1);
+        self.entries.contains_key(path)
+            || above.any(|up| self.folders.contains_key(up) || self.entries.contains_key(up))
+    }
+
+    /// Carry over what `previous` held wherever this walk could not look: a
+    /// walk that did not see an entry has not seen it deleted.
+    fn keep(&self, previous: &HashMap<String, SnapshotEntry>, current: &mut HashMap<String, SnapshotEntry>) {
+        if self.folders.is_empty() && self.entries.is_empty() {
+            return;
+        }
+        for (path, entry) in previous {
+            if self.hides(path) {
+                current.entry(path.clone()).or_insert_with(|| entry.clone());
+            }
+        }
+    }
+
+    /// The folders that could not be read in full, in path order, each with
+    /// one of its failures.
+    fn failing_folders(&self) -> BTreeMap<&str, &Arc<io::Error>> {
+        let unexamined = self.entries.iter().map(|(path, error)| (parent_of(path), error));
+        let unlisted = self.folders.iter().map(|(path, error)| (path.as_str(), error));
+        unlisted.chain(unexamined).collect()
+    }
+}
+
+/// The folder holding `path`; the workspace itself is the empty path.
+fn parent_of(path: &str) -> &str {
+    path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+/// A non-UTF8 filename is recorded lossily rather than skipped: a name the
+/// ledger cannot spell exactly is still a change that happened, and dropping it
+/// would be one more way to write a file the record does not mention.
+fn join_name(folder: &str, name: &OsStr) -> String {
+    let name = name.to_string_lossy();
+    if folder.is_empty() {
+        name.into_owned()
+    } else {
+        format!("{folder}/{name}")
+    }
+}
+
+/// Whether a folder that could not be opened or listed is no longer there as a
+/// folder, so that what it held is gone.
+fn is_gone(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || is_not_directory(error) || is_symlink_refusal(error)
+}
+
 /// Walk the workspace, stat-ing each entry exactly once and following nothing.
-fn workspace_snapshot(workspace: &ContainedDir) -> HashMap<String, SnapshotEntry> {
+fn workspace_snapshot(workspace: &ContainedDir) -> (HashMap<String, SnapshotEntry>, Unread) {
     // Every entry, with nothing pruned: a walk that skips a directory is a
     // ledger that lies about it.
     let mut snapshot = HashMap::new();
-    let mut pending = match workspace.try_clone() {
-        Ok(root) => vec![(root, String::new())],
-        Err(_) => Vec::new(),
-    };
-    while let Some((dir, prefix)) = pending.pop() {
-        let _ = dir.visit_entries(|entry| {
-            // A non-UTF8 filename is recorded lossily rather than skipped: a
-            // name the ledger cannot spell exactly is still a change that
-            // happened, and dropping it would be one more way to write a file
-            // the record does not mention.
-            let name = entry.name.to_string_lossy();
-            let rel = if prefix.is_empty() {
-                name.into_owned()
-            } else {
-                format!("{prefix}/{name}")
-            };
-            if entry.kind == EntryKind::Directory {
-                // Refuses a link swapped in since the listing's own lstat.
-                if let Ok(child) = dir.descend(&entry.name) {
-                    pending.push((child, rel.clone()));
-                }
-            }
-            let (seconds, nanos) = entry.identity.mtime;
-            snapshot.insert(
-                rel,
-                SnapshotEntry {
-                    kind: kind_of(&entry),
-                    len: entry.identity.size,
-                    modified: u64::try_from(seconds).ok().zip(u32::try_from(nanos).ok()),
-                    changed: entry.identity.ctime,
-                    ino: entry.identity.ino,
+    let mut unread = Unread::default();
+    // Folders still to be listed, by raw relative path. Only the one being
+    // listed is held open: a descriptor per waiting folder would run a wide
+    // tree into the process limit.
+    let mut pending = vec![PathBuf::new()];
+    while let Some(folder) = pending.pop() {
+        let prefix = folder.to_string_lossy();
+        // `walk` refuses a link swapped in since the parent's listing.
+        let listed = workspace.walk(&folder).and_then(|dir| {
+            dir.visit_entries_reporting(
+                |entry| {
+                    if entry.kind == EntryKind::Directory {
+                        pending.push(folder.join(&entry.name));
+                    }
+                    let (seconds, nanos) = entry.identity.mtime;
+                    snapshot.insert(
+                        join_name(&prefix, &entry.name),
+                        SnapshotEntry {
+                            kind: kind_of(&entry),
+                            len: entry.identity.size,
+                            modified: u64::try_from(seconds).ok().zip(u32::try_from(nanos).ok()),
+                            changed: entry.identity.ctime,
+                            ino: entry.identity.ino,
+                        },
+                    );
+                    Ok(true)
                 },
-            );
-            Ok(true)
+                |name, error| {
+                    unread.entries.insert(join_name(&prefix, name), Arc::new(error));
+                },
+            )
         });
+        if let Err(error) = listed {
+            if !is_gone(&error) {
+                unread.folders.insert(prefix.into_owned(), Arc::new(error));
+            }
+        }
     }
-    snapshot
+    (snapshot, unread)
+}
+
+/// One scan: the walk, completed from `previous` where it could not look.
+///
+/// Also returns the folders that need an `overflow` row: those that could not
+/// be read and have none yet, in path order. `named` holds the ones that have
+/// one. A folder leaves it once it could be read again, and being hidden below
+/// another unread folder does not count as that.
+fn scan_workspace(
+    workspace: &ContainedDir,
+    previous: &HashMap<String, SnapshotEntry>,
+    named: &mut HashSet<String>,
+) -> (HashMap<String, SnapshotEntry>, Vec<UnreadFolder>) {
+    let (mut current, unread) = workspace_snapshot(workspace);
+    unread.keep(previous, &mut current);
+    let failing = unread.failing_folders();
+    named.retain(|folder| failing.contains_key(folder.as_str()) || unread.hides(folder));
+    let unnamed = failing
+        .into_iter()
+        .filter(|(folder, _)| !named.contains(*folder))
+        .map(|(folder, error)| (folder.to_string(), Arc::clone(error)))
+        .collect();
+    (current, unnamed)
 }
 
 /// The difference between two scans, as events.
@@ -250,12 +347,61 @@ fn overflow_event(deferred: usize) -> QueuedEvent {
     }
 }
 
+/// The marker row for a folder the walk could not read. Unlike the one for a
+/// full window, it names the folder and has no count.
+fn unread_event(folder: String) -> QueuedEvent {
+    QueuedEvent {
+        path: folder,
+        action: FileAction::Overflow,
+        kind: FileKind::Dir,
+        size: None,
+    }
+}
+
+/// The rows of one scan, and how many changes it saw. Rewinds in `current`
+/// whatever is held back for the next scan.
+///
+/// Changes and unread folders together fill at most `max_batch` rows. Unread
+/// folders may take half of it and changes the rest, and each may use what the
+/// other leaves free, so neither a flood of locked folders nor a flood of
+/// writes keeps the other out. A folder without room is not added to `named`,
+/// so a later scan names it if it still cannot be read.
+fn scan_rows(
+    previous: &HashMap<String, SnapshotEntry>,
+    current: &mut HashMap<String, SnapshotEntry>,
+    unnamed: Vec<UnreadFolder>,
+    named: &mut HashSet<String>,
+    max_batch: usize,
+) -> (Vec<QueuedEvent>, usize) {
+    let mut batch = reconciliation_events(previous, current);
+    let raw = batch.len();
+    let half = max_batch / 2;
+    let folders = unnamed.len().min(half.max(max_batch.saturating_sub(raw)));
+    let deferred = defer_overflow(&mut batch, previous, current, max_batch - folders);
+    if deferred > 0 {
+        warn!(
+            count = deferred,
+            "fs-monitor scan overflow, events deferred to next scan"
+        );
+        // The marker goes in the same batch as the window it describes,
+        // so the gap is read in place rather than inferred from a log.
+        batch.push(overflow_event(deferred));
+    }
+    for (folder, error) in unnamed.into_iter().take(folders) {
+        debug!(%folder, %error, "fs-monitor could not read a folder");
+        named.insert(folder.clone());
+        batch.push(unread_event(folder));
+    }
+    (batch, raw)
+}
+
 /// Everything the scan loop needs about the tree it watches.
 struct ScanConfig {
     workspace: ContainedDir,
     /// Cadence for the next scan; re-derived from each scan's own cost.
     interval: Duration,
-    /// Events emitted from one scan before the rest is deferred to the next.
+    /// Rows of one scan, the count marker aside, before the rest is deferred
+    /// to the next.
     /// Only the tests lower it; production is `MAX_QUEUE_SIZE`.
     max_batch: usize,
 }
@@ -298,7 +444,8 @@ impl FsMonitor {
         // The baseline walk is the same walk each scan performs, so it is also
         // the first measurement of what a scan costs.
         let scan_started = Instant::now();
-        let snapshot = workspace_snapshot(&workspace);
+        // Whatever this walk cannot read, the first scan names if it still cannot.
+        let (snapshot, _) = workspace_snapshot(&workspace);
         let scan_duration = scan_started.elapsed();
         let poll_interval = poll_interval_for_scan(scan_duration);
         let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>(1);
@@ -366,6 +513,7 @@ impl FsMonitor {
         };
         let mut interval = config.interval;
         let mut stopping = false;
+        let mut named = HashSet::new();
 
         loop {
             if !stopping {
@@ -376,20 +524,9 @@ impl FsMonitor {
             }
 
             let scan_started = Instant::now();
-            let mut current = workspace_snapshot(&config.workspace);
+            let (mut current, unread) = scan_workspace(&config.workspace, &snapshot, &mut named);
             let scan_duration = scan_started.elapsed();
-            let mut batch = reconciliation_events(&snapshot, &current);
-            let raw = batch.len();
-            let deferred = defer_overflow(&mut batch, &snapshot, &mut current, config.max_batch);
-            if deferred > 0 {
-                warn!(
-                    count = deferred,
-                    "fs-monitor scan overflow, events deferred to next scan"
-                );
-                // The marker goes in the same batch as the window it describes,
-                // so the gap is read in place rather than inferred from a log.
-                batch.push(overflow_event(deferred));
-            }
+            let (batch, raw) = scan_rows(&snapshot, &mut current, unread, &mut named, config.max_batch);
             snapshot = current;
             let saw_shutdown = Self::emit_batch(&ctx, &batch, &mut shutdown_rx).await;
             if raw > 0 {

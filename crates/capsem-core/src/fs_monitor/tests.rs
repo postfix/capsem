@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::net::policy_config::{SecurityRuleProfile, SecurityRuleSource};
 
+mod unread;
+
 struct EnvGuard {
     // Redirects CAPSEM_HOME/RUN_DIR/ASSETS_DIR together; restores on drop.
     _capsem_paths: capsem_foundation::paths::CapsemPathsGuard,
@@ -240,9 +242,9 @@ fn the_overflow_marker_names_no_path_and_counts_what_it_stands_for() {
 #[test]
 fn reconciliation_between_scans_carries_kind_and_size_from_the_walk() {
     let root = tempfile::tempdir().unwrap();
-    let before = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap());
+    let before = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap()).0;
     std::fs::write(root.path().join("late.txt"), "late write").unwrap();
-    let after = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap());
+    let after = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap()).0;
 
     let events = reconciliation_events(&before, &after);
     assert_eq!(
@@ -263,9 +265,9 @@ fn a_symlink_is_recorded_as_a_symlink_with_no_size() {
     let root = tempfile::tempdir().unwrap();
     let target = root.path().join("big.bin");
     std::fs::write(&target, vec![0u8; 1024 * 1024]).unwrap();
-    let before = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap());
+    let before = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap()).0;
     std::os::unix::fs::symlink(&target, root.path().join("link")).unwrap();
-    let after = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap());
+    let after = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap()).0;
 
     let events = reconciliation_events(&before, &after);
     assert_eq!(
@@ -646,7 +648,7 @@ fn an_in_place_rewrite_with_a_restored_mtime_is_still_a_modification() {
     let path = root.path().join("payload.bin");
     std::fs::write(&path, b"aaaaa").unwrap();
     pin_mtime(&path);
-    let before = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap());
+    let before = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap()).0;
     let first = ctime(&path);
 
     let mut attempts = 0;
@@ -660,7 +662,7 @@ fn an_in_place_rewrite_with_a_restored_mtime_is_still_a_modification() {
         assert!(attempts < 1_000, "the kernel never advanced ctime");
         std::thread::sleep(std::time::Duration::from_millis(1));
     }
-    let after = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap());
+    let after = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap()).0;
 
     assert_eq!(
         before["payload.bin"].modified, after["payload.bin"].modified,
@@ -683,7 +685,7 @@ fn a_symlink_to_a_directory_is_not_descended() {
     std::fs::write(elsewhere.path().join("child.txt"), "not ours").unwrap();
     std::os::unix::fs::symlink(elsewhere.path(), root.path().join("link")).unwrap();
 
-    let snapshot = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap());
+    let snapshot = workspace_snapshot(&ContainedDir::open_root(root.path()).unwrap()).0;
 
     assert_eq!(snapshot["link"].kind, FileKind::Symlink);
     assert_eq!(
@@ -797,7 +799,7 @@ async fn a_workspace_swapped_for_a_host_link_is_never_walked() {
     std::fs::rename(&workspace, share.join("moved")).unwrap();
     std::os::unix::fs::symlink(&host, &workspace).unwrap();
 
-    let snapshot = workspace_snapshot(&held);
+    let snapshot = workspace_snapshot(&held).0;
     assert_eq!(snapshot.keys().collect::<Vec<_>>(), vec!["mine.txt"]);
     assert!(
         crate::session::open_workspace(dir.path()).is_err(),

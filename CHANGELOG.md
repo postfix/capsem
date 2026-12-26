@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: The file record no longer lists files as deleted when the VM's files cannot be read, as after `chmod 000` on a folder. An `overflow` row names the folder instead. Folders with very many subfolders are now recorded in full.
+
 - Fixed: On Linux, creating a workspace file with `O_EXCL` now fails if the name already exists, instead of opening it. Lock files such as `.git/index.lock` depend on this.
 
 - Changed: Breaking: 0.8.0 does not install over data from earlier versions. The installer changes nothing and says what to do: copy out your files, run `capsem uninstall`, which deletes every sandbox and setting, then install again.

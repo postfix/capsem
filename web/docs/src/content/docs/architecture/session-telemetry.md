@@ -633,8 +633,8 @@ VirtioFS share.
 | `event_id` | TEXT | 12-hex primary event id for ledger joins |
 | `timestamp` | TEXT | ISO 8601 |
 | `action` | TEXT | `created`, `modified`, `deleted`, `restored`, or `overflow` |
-| `path` | TEXT | Path relative to the workspace (empty for `overflow`) |
-| `size` | INTEGER | File size in bytes; none for directories and deletes; for `overflow`, the number of changes deferred |
+| `path` | TEXT | Path relative to the workspace; for `overflow`, empty or the folder that could not be read |
+| `size` | INTEGER | File size in bytes; none for directories and deletes; for `overflow`, the number of changes held back, or none for a folder that could not be read |
 | `kind` | TEXT | `file`, `dir`, `symlink`, or `other`; security rules read it as `file.kind` |
 | `trace_id` | TEXT | Cross-table correlation ID |
 | `credential_ref` | TEXT | Brokered credential reference, when present |
@@ -648,9 +648,19 @@ timestamp does not hide the write.
 
 The cost of watching everything is paid in poll cadence, not in dropped events:
 each scan times itself and the next one runs ten scan-durations later, between
-500ms and 10s. If one scan sees more changes than a window emits, the rest are
-held for the next scan and the window is marked by an `overflow` row whose
-`size` is how many were held back.
+500ms and 10s.
+
+An `overflow` row marks a gap in the record. It has one of two causes:
+
+- **More changes than one scan records.** The rest are held for the next scan.
+  The row's `path` is empty and its `size` is how many changes were held back.
+- **A folder that could not be read**, for example after `chmod 000`. The row's
+  `path` names the folder (empty for the workspace itself) and it has no `size`.
+  The monitor keeps what it last saw there, so nothing in it is recorded as
+  deleted. The folder gets no further row until it has been read again.
+
+Rows for unread folders count toward the same limit as changes, so with many of
+them some arrive in later scans.
 
 ## Data flow
 
