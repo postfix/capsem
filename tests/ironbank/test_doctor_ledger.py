@@ -192,6 +192,13 @@ def test_capsem_doctor_pays_protocol_and_security_ledger_debt():
             '[network.upstream_overrides."oauth2.googleapis.com:3713"]\n'
             f"dial = {json.dumps(ready['http_addr'])}\n"
             'protocol = "http"\n\n'
+            '[corp.rules.ironbank_doctor_blocked_http]\n'
+            'name = "ironbank_doctor_blocked_http"\n'
+            'action = "block"\n'
+            'priority = -100\n'
+            'detection_level = "high"\n'
+            'reason = "Block the doctor MCP negative HTTP fixture."\n'
+            "match = 'http.host == \"evil-blocked-domain.xyz\"'\n\n"
             "[ai.openai]\n"
             'allowed_remote_targets = ["api.openai.com:3713"]\n\n'
             "[ai.openai.rules.ironbank_doctor_model_binding]\n"
