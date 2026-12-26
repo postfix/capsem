@@ -219,6 +219,9 @@ impl ServiceState {
         if let Some(mounts) = &mounts {
             child_cmd.args(mounts.process_args());
         }
+        if let Some(workdir) = &entry.workdir {
+            child_cmd.arg("--workdir").arg(workdir);
+        }
         let process_spawn_span = tracing::debug_span!(
             target: "capsem.launch",
             capsem_foundation::telemetry::LAUNCH_PROCESS_SPAWN_SPAN,

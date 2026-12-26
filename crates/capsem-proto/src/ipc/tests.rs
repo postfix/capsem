@@ -47,10 +47,10 @@ fn terminal_resize_roundtrip() {
 
 #[test]
 fn shutdown_roundtrip() {
-    let msg = ServiceToProcess::Shutdown;
+    let msg = ServiceToProcess::Shutdown { final_scan_ms: 10_000 };
     let bytes = serde_json::to_vec(&msg).unwrap();
     let msg2: ServiceToProcess = serde_json::from_slice(&bytes).unwrap();
-    assert!(matches!(msg2, ServiceToProcess::Shutdown));
+    assert!(matches!(msg2, ServiceToProcess::Shutdown { final_scan_ms: 10_000 }));
 }
 
 #[test]

@@ -320,8 +320,9 @@ impl PreparedMounts {
         &self.mounts
     }
 
-    /// The `--mount INDEX:MODE:DEV:INO:PATH` arguments of the VM process. The
-    /// path comes last, so it may contain colons.
+    /// The `--mount INDEX:MODE:DEV:INO:PATH` and `--mount-target INDEX:PATH`
+    /// arguments of the VM process. Each path comes last, so it may contain
+    /// colons.
     pub(crate) fn process_args(&self) -> Vec<String> {
         self.mounts
             .iter()
@@ -333,6 +334,8 @@ impl PreparedMounts {
                 [
                     "--mount".to_string(),
                     format!("{index}:{mode}:{dev}:{ino}:{}", mount.source),
+                    "--mount-target".to_string(),
+                    format!("{index}:{}", mount.target),
                 ]
             })
             .collect()

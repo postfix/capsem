@@ -12,12 +12,13 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import time
 from pathlib import Path
 
 import pytest
 from helpers.constants import DEFAULT_CPUS, DEFAULT_RAM_MB
-from helpers.service import make_capsem_tmp_dir
+from helpers.service import make_capsem_tmp_dir, vm_session_db_path
 
 from tests.fixtures.oci.registry import grant_image, registry
 from tests.ironbank.kingslanding.test_run import service, wait_for
@@ -396,3 +397,80 @@ def test_a_mount_or_start_directory_that_cannot_be_used_stops_the_workload(servi
         second.unlink()
         aside.rename(second)
         assert checksum(second) == kept
+
+
+def file_rows(service, client, vm):
+    """The ledger's file rows as `(path, action, credential)`."""
+    database = vm_session_db_path(service.tmp_dir, client, vm)
+    with contextlib.closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as ledger:
+        return ledger.execute("SELECT path, action, credential_ref FROM fs_events ORDER BY id").fetchall()
+
+
+def recorded(service, client, vm, paths):
+    """The rows of `paths`, once each of them has one."""
+    wanted = {}
+
+    def done():
+        wanted.clear()
+        for path, action, credential in file_rows(service, client, vm):
+            if path in paths:
+                wanted.setdefault(path, []).append((action, credential))
+        return set(wanted) == set(paths)
+
+    wait_for(done, f"ledger rows of {sorted(paths)}", timeout=60)
+    return wanted
+
+
+def test_the_ledger_records_a_change_in_a_mount_once_with_its_path(service, folders, tmp_path):
+    first, second, _ = folders
+    changed = {"first/once.txt", "first/.env", "/srv/second/once.txt", "/srv/second/from-the-host.txt"}
+    with vms(service, tmp_path) as made:
+        client = made.client
+        vm = made.create(
+            "ledger-mounts",
+            [mount(first, "/workspace/first"), mount(second, "/srv/second")],
+            workdir="/workspace/first",
+        )
+        running(client, vm)
+        run(
+            client,
+            vm,
+            "echo x > once.txt && echo OPENAI_API_KEY=sk-mounted > .env && echo y > /srv/second/once.txt",
+        )
+        (second / "from-the-host.txt").write_text("host\n")
+
+        rows = recorded(service, client, vm, changed)
+        made.stop(vm)
+        assert "error" not in made.resume(vm)
+        running(client, vm)
+        made.stop(vm)
+
+        everything = file_rows(service, client, vm)
+        for path in changed:
+            seen = [(action, credential) for name, action, credential in everything if name == path]
+            assert len(seen) == 1 and seen == rows[path], (path, seen)
+            assert seen[0][0] in ("created", "modified") and seen[0][1] is None, (path, seen)
+        # One spelling for each file, and nothing for what was there before.
+        names = [name for name, _, _ in everything]
+        assert sorted(name for name in names if name.endswith("once.txt")) == ["/srv/second/once.txt", "first/once.txt"]
+        assert not [name for name in names if name.endswith("from-host.txt")], everything
+        assert not [name for name, action, _ in everything if action == "overflow"], everything
+
+
+def test_a_large_mount_delays_neither_the_workload_nor_its_record(service, folders, tmp_path):
+    first = folders[0]
+    for number in range(100):
+        folder = first / f"d{number:02}"
+        folder.mkdir()
+        for name in range(1000):
+            (folder / f"f{name}").touch()
+    with vms(service, tmp_path) as made:
+        client = made.client
+        vm = made.create("large-mount", [mount(first, "/workspace/first")])
+        running(client, vm)
+        run(client, vm, "echo now > /workspace/first/d50/f500")
+
+        assert recorded(service, client, vm, {"first/d50/f500"})["first/d50/f500"] == [("modified", None)]
+        made.stop(vm)
+        rows = file_rows(service, client, vm)
+        assert not [row for row in rows if row[1] in ("deleted", "overflow")], rows[:20]

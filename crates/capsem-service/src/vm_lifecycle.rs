@@ -371,7 +371,13 @@ pub(super) async fn stop_vm_process(
             Err(error) => Err(error),
         };
         if let Ok((tx, _)) = channel {
-            capsem_core::try_send!("ipc_graceful_shutdown", tx.send(ServiceToProcess::Shutdown).await);
+            capsem_core::try_send!(
+                "ipc_graceful_shutdown",
+                tx.send(ServiceToProcess::Shutdown {
+                    final_scan_ms: mode.final_scan_ms(),
+                })
+                .await
+            );
         } else {
             signal_vm_process(state, id, generation, process_control::Signal::Terminate).await?;
         }

@@ -7,6 +7,7 @@
 //! the VM does not boot.
 
 use anyhow::{Context, Result};
+use capsem_core::fs_monitor::{MountedFolder, Mounts};
 use capsem_core::host_disk::DiskReserve;
 use capsem_core::net::upstream_grant::UpstreamGrantClient;
 use capsem_core::VirtioFsShare;
@@ -15,6 +16,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 /// One `--mount INDEX:MODE:DEV:INO:PATH`. The path is last and may hold colons.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +63,30 @@ impl FromStr for MountSpec {
             dev,
             ino,
             path,
+        })
+    }
+}
+
+/// One `--mount-target INDEX:PATH`: where the workload sees that mount.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MountTarget {
+    index: u8,
+    target: String,
+}
+
+impl FromStr for MountTarget {
+    type Err = String;
+
+    fn from_str(value: &str) -> std::result::Result<Self, String> {
+        let malformed = || format!("mount target {value:?} is not INDEX:PATH");
+        let (index, target) = value.split_once(':').ok_or_else(malformed)?;
+        let index: u8 = index.parse().map_err(|_| malformed())?;
+        if index >= capsem_proto::upstream_grant::MAX_GUEST_SHARE_NUMBER || !target.starts_with('/') {
+            return Err(malformed());
+        }
+        Ok(Self {
+            index,
+            target: target.to_owned(),
         })
     }
 }
@@ -126,6 +152,38 @@ impl HostFolders {
                 .map_err(|cause| refused(&self.generation, spec.index, cause))?;
         }
         Ok(())
+    }
+
+    /// What the file monitor watches: each held folder with its target.
+    pub(crate) fn monitored(
+        &self,
+        targets: &[MountTarget],
+        workdir: Option<String>,
+        started: SystemTime,
+    ) -> Result<Mounts> {
+        anyhow::ensure!(
+            targets.len() == self.folders.len()
+                && targets
+                    .iter()
+                    .zip(&self.folders)
+                    .all(|(target, (spec, _))| target.index == spec.index),
+            "each mount needs its --mount-target, in order"
+        );
+        let folders = targets
+            .iter()
+            .zip(&self.folders)
+            .map(|(target, (_, folder))| {
+                Ok(MountedFolder {
+                    folder: folder.try_clone()?,
+                    target: target.target.clone(),
+                })
+            })
+            .collect::<Result<_>>()?;
+        Ok(Mounts {
+            folders,
+            workdir,
+            started,
+        })
     }
 
     /// A startup step that failed because a folder changed reports the mount.

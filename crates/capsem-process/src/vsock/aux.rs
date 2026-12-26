@@ -175,7 +175,9 @@ pub(super) fn dispatch_aux_connection(
                         );
                         capsem_core::try_send!(
                             "ctrl_lifecycle_shutdown",
-                            ctx.blocking_send(ServiceToProcess::Shutdown)
+                            // A stop the guest asks for waits for the mounted
+                            // folders like a normal stop.
+                            ctx.blocking_send(ServiceToProcess::Shutdown { final_scan_ms: 10_000 })
                         );
                     }
                     Ok(GuestToHost::SuspendRequest) => {

@@ -73,7 +73,11 @@ pub enum ServiceToProcess {
         rows: u16,
     },
     /// Request the process to gracefully shut down the VM.
-    Shutdown,
+    Shutdown {
+        /// How long the file monitor's last scan of the mounted folders may
+        /// take, counted from when the monitor is asked to stop.
+        final_scan_ms: u32,
+    },
     /// Execute a command and wait for completion (structured). `command` is
     /// the caller's own: the VM owner records it and applies policy to it,
     /// then wraps it for `target`.

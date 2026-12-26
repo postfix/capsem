@@ -21,7 +21,7 @@ fn an_unreadable_folder_keeps_its_entries_and_is_named_by_one_overflow_row() {
 
     set_mode(&locked, 0o000);
     std::fs::remove_file(workspace.join("gone.txt")).unwrap();
-    monitor.shutdown_and_join();
+    monitor.shutdown_and_join(LAST_SCAN);
     set_mode(&locked, 0o755);
     db.shutdown_blocking();
 

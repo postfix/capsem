@@ -184,3 +184,49 @@ async fn each_mount_is_a_share_of_its_own_folder() {
         [("capsem-mount-0", first, false), ("capsem-mount-1", second, true)]
     );
 }
+
+#[test]
+fn a_target_is_parsed_with_every_character_of_its_path() {
+    let parsed: MountTarget = "3:/workspace/a:b c".parse().unwrap();
+    assert_eq!((parsed.index, parsed.target.as_str()), (3, "/workspace/a:b c"));
+    for value in ["", "0", "0:", "0:relative", "4:/srv", "x:/srv"] {
+        assert!(value.parse::<MountTarget>().is_err(), "accepted {value:?}");
+    }
+}
+
+#[test]
+fn the_monitor_gets_each_folder_with_its_target() {
+    let root = tempfile::tempdir().unwrap();
+    let first = folder(root.path(), "first");
+    let second = folder(root.path(), "second");
+    let specs = [spec(&value(0, "rw", &first)), spec(&value(1, "ro", &second))];
+    let opened = open(&specs, Some(GENERATION)).unwrap();
+    let targets: Vec<MountTarget> = ["0:/workspace/first", "1:/srv/second"]
+        .iter()
+        .map(|value| value.parse().unwrap())
+        .collect();
+    let started = std::time::SystemTime::now();
+
+    let mounts = opened
+        .monitored(&targets, Some("/workspace/first".into()), started)
+        .unwrap();
+
+    let seen: Vec<_> = mounts
+        .folders
+        .iter()
+        .map(|mount| (mount.target.as_str(), mount.folder.metadata().unwrap().ino()))
+        .collect();
+    let ino = |path: &Path| std::fs::metadata(path).unwrap().ino();
+    assert_eq!(seen, [("/workspace/first", ino(&first)), ("/srv/second", ino(&second))]);
+    assert_eq!(mounts.workdir.as_deref(), Some("/workspace/first"));
+    assert_eq!(mounts.started, started);
+    assert!(
+        opened.monitored(&targets[..1], None, started).is_err(),
+        "a mount without a target"
+    );
+    let swapped = [targets[1].clone(), targets[0].clone()];
+    assert!(
+        opened.monitored(&swapped, None, started).is_err(),
+        "targets out of order"
+    );
+}

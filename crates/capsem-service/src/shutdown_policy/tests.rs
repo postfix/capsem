@@ -50,3 +50,14 @@ fn failed_create_keeps_evidence_without_a_persistent_guest_flush_wait() {
     );
     assert!(ShutdownMode::FailedCreate.exit_timeout() < ShutdownMode::Retain.exit_timeout());
 }
+
+/// The monitor gets ten seconds for its last scan of the mounts when one VM
+/// stops, and half a second when the whole service has to be gone in two.
+#[test]
+fn a_stop_says_how_long_the_last_scan_of_the_mounts_may_take() {
+    assert_eq!(ShutdownMode::Retain.final_scan_ms(), 10_000);
+    assert_eq!(ShutdownMode::ServiceStop.final_scan_ms(), 500);
+    assert!(
+        u128::from(ShutdownMode::ServiceStop.final_scan_ms()) < ShutdownMode::ServiceStop.exit_timeout().as_millis()
+    );
+}

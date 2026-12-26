@@ -42,6 +42,16 @@ use mcp_runtime::{GuestExposureTools, McpRuntime};
 use owner_sandbox::{attest_owner, confine_owner, prepare_owner_sandbox_attestation};
 use vsock::VsockOptions;
 
+/// What the file monitor's last scan of the mounted folders may take. A
+/// process that only receives a signal has little time; a stop message says.
+pub(crate) struct FinalScan(pub(crate) std::time::Duration);
+
+impl Default for FinalScan {
+    fn default() -> Self {
+        Self(std::time::Duration::from_millis(500))
+    }
+}
+
 /// Owns the background-thread resources that MUST drain before the main
 /// run loop stops. Populated by `run_async_main_loop` once DbWriter and
 /// FsMonitor are constructed, drained by the SIGTERM handler before it
@@ -54,6 +64,7 @@ pub(crate) struct Shutdown {
     publisher: Option<Arc<capsem_core::container::publish::Publisher>>,
     db: Option<Arc<DbWriter>>,
     fs_monitor: Option<FsMonitor>,
+    final_scan: FinalScan,
     proxy_mcp: Option<tokio::task::JoinHandle<()>>,
     proxy_trace_hints: Option<tokio::task::JoinHandle<()>>,
 }
@@ -61,6 +72,7 @@ pub(crate) struct Shutdown {
 struct PreparedOwnerResources {
     seats: private_seats::Prepared,
     workspace: capsem_foundation::unix::contained::ContainedDir,
+    mounts: capsem_core::fs_monitor::Mounts,
     metric_service: Option<std::os::unix::net::UnixStream>,
     ipc_listener: std::os::unix::net::UnixListener,
     launched: std::fs::File,
@@ -96,6 +108,7 @@ pub(crate) async fn drain_background_owners(shutdown: &Arc<Mutex<Shutdown>>) {
         publisher,
         db,
         fs_monitor,
+        final_scan,
         proxy_mcp,
         proxy_trace_hints,
     } = std::mem::take(&mut *guard);
@@ -123,7 +136,7 @@ pub(crate) async fn drain_background_owners(shutdown: &Arc<Mutex<Shutdown>>) {
         publisher.shutdown().await;
     }
     if let Some(fs_monitor) = fs_monitor {
-        if let Err(error) = tokio::task::spawn_blocking(move || fs_monitor.shutdown_and_join()).await {
+        if let Err(error) = tokio::task::spawn_blocking(move || fs_monitor.shutdown_and_join(final_scan.0)).await {
             error!(%error, "filesystem monitor drain failed");
         }
     }
@@ -210,6 +223,12 @@ struct Args {
     /// A checked host folder to share: `INDEX:MODE:DEV:INO:PATH`.
     #[arg(long = "mount")]
     mounts: Vec<host_mounts::MountSpec>,
+    /// Where the workload sees each mount: `INDEX:PATH`, in mount order.
+    #[arg(long = "mount-target")]
+    mount_targets: Vec<host_mounts::MountTarget>,
+    /// The workload's start directory.
+    #[arg(long)]
+    workdir: Option<String>,
 }
 
 fn parse_checkpoint_path(value: &str) -> std::result::Result<PathBuf, String> {
@@ -302,6 +321,8 @@ fn main() -> Result<()> {
     unsafe { capsem_foundation::unix::fd::close_inherited_descriptors()? };
     // Clap handles help/version without service-issued runtime capabilities.
     // Normal startup still requires its upstream grant before creating owners.
+    // A file changed after this counts as changed by this run of the VM.
+    let started = std::time::SystemTime::now();
     let args = Args::parse();
     ensure_open_file_limit(NETWORK_PROCESS_OPEN_FILE_LIMIT)?;
     let upstream_socket =
@@ -367,6 +388,7 @@ fn main() -> Result<()> {
     let disk_reserve =
         capsem_core::host_disk::DiskReserve::from_settings(&capsem_core::net::policy_config::load_merged_vm_settings());
     let host_folders = host_mounts::open(&args.mounts, args.spawn_generation.as_deref())?;
+    let monitored = host_folders.monitored(&args.mount_targets, args.workdir.clone(), started)?;
     let mut virtiofs_shares = vec![
         VirtioFsShare {
             tag: "capsem".into(),
@@ -520,6 +542,7 @@ fn main() -> Result<()> {
     let prepared_resources = PreparedOwnerResources {
         seats: prepared_seats,
         workspace,
+        mounts: monitored,
         metric_service,
         ipc_listener,
         launched,
@@ -652,6 +675,7 @@ async fn run_async_main_loop(
     let PreparedOwnerResources {
         seats: prepared_seats,
         workspace,
+        mounts,
         metric_service,
         ipc_listener,
         mut launched,
@@ -753,6 +777,7 @@ async fn run_async_main_loop(
 
     let monitor = capsem_core::fs_monitor::FsMonitor::start(
         workspace,
+        mounts,
         Arc::clone(&db),
         Arc::clone(&security_rules),
         Arc::clone(&model_trace_state),

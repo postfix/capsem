@@ -162,8 +162,12 @@ async fn a_prepared_start_hands_over_the_folders_it_checked() {
         [
             "--mount".to_string(),
             value(0, "rw", first, &project),
+            "--mount-target".to_string(),
+            format!("0:{}", prepared.mounts()[0].target),
             "--mount".to_string(),
             value(1, "ro", second, &data),
+            "--mount-target".to_string(),
+            format!("1:{}", prepared.mounts()[1].target),
         ]
     );
 

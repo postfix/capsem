@@ -533,7 +533,9 @@ pub(crate) async fn setup_vsock(options: VsockOptions) -> Result<()> {
                     .run()
                     .await;
                 }
-                ServiceToProcess::Shutdown => {
+                ServiceToProcess::Shutdown { final_scan_ms } => {
+                    shutdown_for_cmd.lock().await.final_scan =
+                        crate::FinalScan(std::time::Duration::from_millis(final_scan_ms.into()));
                     js_for_cmd.cancel_execs();
                     js_for_cmd.cancel_file_reads();
                     capsem_core::try_send!("hub_shutdown", hub_tx.send(HostToGuest::Shutdown).await);

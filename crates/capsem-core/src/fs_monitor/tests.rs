@@ -3,7 +3,11 @@ use std::path::{Path, PathBuf};
 use super::*;
 use crate::net::policy_config::{SecurityRuleProfile, SecurityRuleSource};
 
+mod mounts;
 mod unread;
+
+/// What a normal stop allows for the last scans of the mounts.
+const LAST_SCAN: Duration = Duration::from_secs(10);
 
 struct EnvGuard {
     // Redirects CAPSEM_HOME/RUN_DIR/ASSETS_DIR together; restores on drop.
@@ -66,6 +70,7 @@ fn monitor_over_new_workspace(dir: &std::path::Path) -> (PathBuf, PathBuf, Arc<D
     let db = Arc::new(DbWriter::open(&db_path, 64).unwrap());
     let monitor = FsMonitor::start(
         ContainedDir::open_root(&workspace).unwrap(),
+        Mounts::default(),
         Arc::clone(&db),
         empty_security_rules(),
         empty_trace_state(),
@@ -104,7 +109,7 @@ fn events_under_dot_git_hooks_are_recorded() {
     let hooks = workspace.join(".git/hooks");
     std::fs::create_dir_all(&hooks).unwrap();
     std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\nexfiltrate\n").unwrap();
-    monitor.shutdown_and_join();
+    monitor.shutdown_and_join(LAST_SCAN);
     db.shutdown_blocking();
 
     let hook = recorded_event(&db_path, ".git/hooks/pre-commit").expect("the hook write must be a ledger row");
@@ -121,7 +126,7 @@ fn events_under_node_modules_are_recorded() {
     let package = workspace.join("node_modules/evil");
     std::fs::create_dir_all(&package).unwrap();
     std::fs::write(package.join("package.json"), r#"{"scripts":{"postinstall":"sh -c x"}}"#).unwrap();
-    monitor.shutdown_and_join();
+    monitor.shutdown_and_join(LAST_SCAN);
     db.shutdown_blocking();
 
     let manifest =
@@ -136,20 +141,21 @@ fn mkdir_and_rmdir_are_recorded_as_dir_events() {
     let dir = tempfile::tempdir().unwrap();
     let (workspace, db_path, db, monitor) = monitor_over_new_workspace(dir.path());
     std::fs::create_dir(workspace.join("payload")).unwrap();
-    monitor.shutdown_and_join();
+    monitor.shutdown_and_join(LAST_SCAN);
 
     // A second monitor starts with the directory in its snapshot, so the
     // removal resolves its kind from that snapshot rather than from a path
     // that no longer exists.
     let monitor = FsMonitor::start(
         ContainedDir::open_root(&workspace).unwrap(),
+        Mounts::default(),
         Arc::clone(&db),
         empty_security_rules(),
         empty_trace_state(),
     )
     .unwrap();
     std::fs::remove_dir(workspace.join("payload")).unwrap();
-    monitor.shutdown_and_join();
+    monitor.shutdown_and_join(LAST_SCAN);
     db.shutdown_blocking();
 
     let conn = rusqlite::Connection::open(&db_path).unwrap();
@@ -301,6 +307,7 @@ match = 'file.create.path == "late.txt"'
     let rules = SecurityRuleSet::compile_profile(&profile, SecurityRuleSource::User).unwrap();
     let monitor = FsMonitor::start(
         ContainedDir::open_root(&workspace).unwrap(),
+        Mounts::default(),
         Arc::clone(&db),
         Arc::new(std::sync::RwLock::new(Arc::new(rules))),
         empty_trace_state(),
@@ -310,7 +317,7 @@ match = 'file.create.path == "late.txt"'
     // Do not wait for the next scan. Shutdown itself must be the
     // visibility boundary for this already-materialized file.
     std::fs::write(workspace.join("late.txt"), "late write").unwrap();
-    monitor.shutdown_and_join();
+    monitor.shutdown_and_join(LAST_SCAN);
     db.shutdown_blocking();
 
     let conn = rusqlite::Connection::open(&db_path).unwrap();
@@ -346,6 +353,7 @@ async fn workspace_metadata_does_not_register_credentials() {
     let db = DbWriter::open(&db_path, 64).unwrap();
     FsMonitor::emit(
         &EmitContext {
+            workdir: "",
             db: &db,
             security_rules: &empty_security_rules(),
             trace_state: &empty_trace_state(),
@@ -389,6 +397,7 @@ match = 'file.create.name == "skill.md" && file.create.ext == "md"'
 
     FsMonitor::emit(
         &EmitContext {
+            workdir: "",
             db: &db,
             security_rules: &security_rules,
             trace_state: &empty_trace_state(),
@@ -443,6 +452,7 @@ match = 'file.create.path == "openai-two.txt"'
         .register_tool_file_hints("trace-model", [r#"{"cmd":"printf x > /root/openai-two.txt"}"#]);
     FsMonitor::emit(
         &EmitContext {
+            workdir: "",
             db: &db,
             security_rules: &security_rules,
             trace_state: &trace_state,
@@ -521,6 +531,7 @@ match = 'file.write.path == "blocked.txt"'
 
     FsMonitor::emit(
         &EmitContext {
+            workdir: "",
             db: &db,
             security_rules: &security_rules,
             trace_state: &empty_trace_state(),
@@ -604,7 +615,7 @@ async fn a_hook_write_is_recorded_after_one_poll_cycle_without_shutdown() {
     // runtime driving this test.
     let teardown_db = Arc::clone(&db);
     tokio::task::spawn_blocking(move || {
-        monitor.shutdown_and_join();
+        monitor.shutdown_and_join(LAST_SCAN);
         teardown_db.shutdown_blocking();
     })
     .await
@@ -714,6 +725,8 @@ async fn overflow_defers_events_to_the_next_scan_and_records_a_marker() {
         shutdown_rx,
         ScanConfig {
             workspace: ContainedDir::open_root(&workspace).unwrap(),
+            mounts: None,
+            workdir: String::new(),
             interval: Duration::from_millis(20),
             max_batch: 2,
         },

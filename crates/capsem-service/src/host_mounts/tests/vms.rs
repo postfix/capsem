@@ -661,13 +661,13 @@ pub(super) fn beside_the_stand_in(fixture: &Fixture, suffix: &str) -> std::path:
     path.into()
 }
 
-/// The `--mount` values the last VM process was started with.
-fn mount_arguments(fixture: &Fixture) -> Vec<String> {
+/// The values of `flag` the last VM process was started with.
+fn arguments_of(fixture: &Fixture, flag: &str) -> Vec<String> {
     let arguments = std::fs::read_to_string(beside_the_stand_in(fixture, ".args")).unwrap();
     let mut lines = arguments.lines();
     let mut values = Vec::new();
     while let Some(line) = lines.next() {
-        if line == "--mount" {
+        if line == flag {
             values.extend(lines.next().map(String::from));
         }
     }
@@ -697,7 +697,10 @@ async fn a_created_and_a_resumed_vm_process_gets_its_folders() {
     .unwrap();
     std::fs::write(beside_the_stand_in(&fixture, ".frame"), frame).unwrap();
 
-    let id = create(&fixture, "mounted", Create::mounting(&mounts)).await.unwrap();
+    let mut request = Create::mounting(&mounts);
+    request.workdir = Some(mounts[0].target.clone());
+    let target = format!("0:{}", mounts[0].target);
+    let id = create(&fixture, "mounted", request).await.unwrap();
     for start in ["create", "resume"] {
         tokio::time::timeout(LIMIT, async {
             while std::fs::metadata(&tool).unwrap().permissions().mode() & 0o7777 != 0o751 {
@@ -706,7 +709,21 @@ async fn a_created_and_a_resumed_vm_process_gets_its_folders() {
         })
         .await
         .unwrap_or_else(|_| panic!("{start}: the broker did not change the mounted folder"));
-        assert_eq!(mount_arguments(&fixture), std::slice::from_ref(&expected), "{start}");
+        assert_eq!(
+            arguments_of(&fixture, "--mount"),
+            std::slice::from_ref(&expected),
+            "{start}"
+        );
+        assert_eq!(
+            arguments_of(&fixture, "--mount-target"),
+            std::slice::from_ref(&target),
+            "{start}"
+        );
+        assert_eq!(
+            arguments_of(&fixture, "--workdir"),
+            std::slice::from_ref(&mounts[0].target),
+            "{start}"
+        );
         stop(&fixture, &id).await;
         if start == "create" {
             std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o600)).unwrap();

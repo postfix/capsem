@@ -515,13 +515,16 @@ pub enum FileAction {
     ///
     /// A gap in the file rail is itself forensic evidence and has to be in the
     /// ledger, not only in a log line nobody keeps, so a reader scanning the
-    /// rail in time order sees exactly where the record thins. Its two causes
+    /// rail in time order sees exactly where the record thins. Its three causes
     /// are told apart by `size`:
     ///
     /// - more changes than one window records: an empty `path`, and in `size`
     ///   the number of changes held back;
     /// - a folder that could not be read: its `path` (empty for the watched
     ///   root) and no `size`. No further row follows until it could be read.
+    /// - a mounted folder that gave no scan in time, or whose last scan did
+    ///   not finish before the VM stopped: the path of its mount target and no
+    ///   `size`. Its changes are compared once a scan of it arrives.
     Overflow,
 }
 

@@ -29,6 +29,15 @@ impl ShutdownMode {
         matches!(self, Self::Retain | Self::ServiceStop | Self::FailedCreate)
     }
 
+    /// How long the file monitor's last scan of the mounted folders may take.
+    /// A service stop has to be over within [`Self::exit_timeout`].
+    pub(super) fn final_scan_ms(self) -> u32 {
+        match self {
+            Self::Retain => 10_000,
+            Self::Discard | Self::ServiceStop | Self::FailedCreate => 500,
+        }
+    }
+
     /// How long the guest is given to exit on its own before SIGKILL.
     ///
     /// `Retain` is the graceful path: the guest syncs its filesystem and

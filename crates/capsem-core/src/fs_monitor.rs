@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::io;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use tokio::sync::mpsc;
@@ -40,6 +40,10 @@ use capsem_logger::{DbWriter, FileAction, FileEvent, FileKind};
 
 use crate::net::ai_traffic::TraceState;
 use crate::net::policy_config::SecurityRuleSet;
+
+mod mounts;
+
+pub use mounts::{MountedFolder, Mounts};
 
 /// Floor and ceiling for the rescan cadence (ms).
 const POLL_INTERVAL_MIN_MS: u64 = 500;
@@ -64,6 +68,33 @@ fn poll_interval_for_scan(scan: Duration) -> Duration {
         Duration::from_millis(POLL_INTERVAL_MIN_MS),
         Duration::from_millis(POLL_INTERVAL_MAX_MS),
     )
+}
+
+/// The wait before the next scan. With a mount that answers, no upper limit
+/// applies: scanning stays within a tenth of the time, however large the tree.
+fn next_wait(scan: Duration, capped: bool) -> Duration {
+    if capped {
+        poll_interval_for_scan(scan)
+    } else {
+        (scan * POLL_SCAN_DUTY_CYCLE).max(Duration::from_millis(POLL_INTERVAL_MIN_MS))
+    }
+}
+
+/// The call that named a changed file. `workdir` is the workload's start
+/// directory as a ledger path, from which an agent may have named the file.
+///
+/// A path below `/root/` is a hidden workspace file, which the workload cannot
+/// name, and the lookup would read it as the mounted file that hides it.
+fn file_trace(state: &TraceState, path: &str, workdir: &str) -> Option<String> {
+    if path.starts_with("/root/") {
+        return None;
+    }
+    state.lookup_file_path(path).or_else(|| {
+        if workdir.is_empty() {
+            return None;
+        }
+        state.lookup_file_path(path.strip_prefix(workdir)?.strip_prefix('/')?)
+    })
 }
 
 /// Maximum number of events emitted from a single scan.
@@ -187,8 +218,18 @@ fn is_gone(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound || is_not_directory(error) || is_symlink_refusal(error)
 }
 
+/// Entries examined between two questions whether the walk should stop.
+const STOP_CHECK: usize = 256;
+
 /// Walk the workspace, stat-ing each entry exactly once and following nothing.
 fn workspace_snapshot(workspace: &ContainedDir) -> (HashMap<String, SnapshotEntry>, Unread) {
+    let (entries, unread, _) = snapshot(workspace, || false);
+    (entries, unread)
+}
+
+/// The entries of one folder tree, what could not be read in it, and whether
+/// the walk reached its end. `stop` is asked after every 256 entries.
+fn snapshot(root: &ContainedDir, mut stop: impl FnMut() -> bool) -> (HashMap<String, SnapshotEntry>, Unread, bool) {
     // Every entry, with nothing pruned: a walk that skips a directory is a
     // ledger that lies about it.
     let mut snapshot = HashMap::new();
@@ -197,10 +238,15 @@ fn workspace_snapshot(workspace: &ContainedDir) -> (HashMap<String, SnapshotEntr
     // listed is held open: a descriptor per waiting folder would run a wide
     // tree into the process limit.
     let mut pending = vec![PathBuf::new()];
-    while let Some(folder) = pending.pop() {
+    let mut examined = 0_usize;
+    let mut stopped = stop();
+    while !stopped {
+        let Some(folder) = pending.pop() else {
+            break;
+        };
         let prefix = folder.to_string_lossy();
         // `walk` refuses a link swapped in since the parent's listing.
-        let listed = workspace.walk(&folder).and_then(|dir| {
+        let listed = root.walk(&folder).and_then(|dir| {
             dir.visit_entries_reporting(
                 |entry| {
                     if entry.kind == EntryKind::Directory {
@@ -217,7 +263,9 @@ fn workspace_snapshot(workspace: &ContainedDir) -> (HashMap<String, SnapshotEntr
                             ino: entry.identity.ino,
                         },
                     );
-                    Ok(true)
+                    examined += 1;
+                    stopped = examined.is_multiple_of(STOP_CHECK) && stop();
+                    Ok(!stopped)
                 },
                 |name, error| {
                     unread.entries.insert(join_name(&prefix, name), Arc::new(error));
@@ -230,7 +278,7 @@ fn workspace_snapshot(workspace: &ContainedDir) -> (HashMap<String, SnapshotEntr
             }
         }
     }
-    (snapshot, unread)
+    (snapshot, unread, !stopped)
 }
 
 /// One scan: the walk, completed from `previous` where it could not look.
@@ -245,15 +293,26 @@ fn scan_workspace(
     named: &mut HashSet<String>,
 ) -> (HashMap<String, SnapshotEntry>, Vec<UnreadFolder>) {
     let (mut current, unread) = workspace_snapshot(workspace);
-    unread.keep(previous, &mut current);
+    let unnamed = unnamed_folders(previous, &mut current, unread, named);
+    (current, unnamed)
+}
+
+/// Complete `current` from `previous` where the walk could not look, and
+/// return the folders that need an `overflow` row.
+fn unnamed_folders(
+    previous: &HashMap<String, SnapshotEntry>,
+    current: &mut HashMap<String, SnapshotEntry>,
+    unread: Unread,
+    named: &mut HashSet<String>,
+) -> Vec<UnreadFolder> {
+    unread.keep(previous, current);
     let failing = unread.failing_folders();
     named.retain(|folder| failing.contains_key(folder.as_str()) || unread.hides(folder));
-    let unnamed = failing
+    failing
         .into_iter()
         .filter(|(folder, _)| !named.contains(*folder))
         .map(|(folder, error)| (folder.to_string(), Arc::clone(error)))
-        .collect();
-    (current, unnamed)
+        .collect()
 }
 
 /// The difference between two scans, as events.
@@ -347,6 +406,11 @@ fn overflow_event(deferred: usize) -> QueuedEvent {
     }
 }
 
+/// Whether a row is the marker of a full window, which names no path.
+fn is_count_marker(event: &QueuedEvent) -> bool {
+    event.action == FileAction::Overflow && event.size.is_some()
+}
+
 /// The marker row for a folder the walk could not read. Unlike the one for a
 /// full window, it names the folder and has no count.
 fn unread_event(folder: String) -> QueuedEvent {
@@ -397,6 +461,10 @@ fn scan_rows(
 
 /// Everything the scan loop needs about the tree it watches.
 struct ScanConfig {
+    /// The mounted folders, walked by their own thread.
+    mounts: Option<mounts::MountWatch>,
+    /// The workload's start directory as a ledger path, or empty.
+    workdir: String,
     workspace: ContainedDir,
     /// Cadence for the next scan; re-derived from each scan's own cost.
     interval: Duration,
@@ -408,6 +476,8 @@ struct ScanConfig {
 
 /// What every emission needs, bundled so the signature stays readable.
 struct EmitContext<'a> {
+    /// The workload's start directory as a ledger path, or empty.
+    workdir: &'a str,
     db: &'a DbWriter,
     security_rules: &'a Arc<std::sync::RwLock<Arc<SecurityRuleSet>>>,
     trace_state: &'a Arc<std::sync::Mutex<TraceState>>,
@@ -420,23 +490,28 @@ struct EmitContext<'a> {
 /// loop is owned here rather than taken from `notify`.
 pub struct FsMonitor {
     shutdown_tx: mpsc::Sender<()>,
+    /// When the last scan of the mounts has to be over.
+    deadline: Arc<OnceLock<Instant>>,
     /// JoinHandle stored so `shutdown_and_join` can sequence "fs_monitor
     /// fully flushed" before the caller tears down the DbWriter. Without
     /// this, the pending-event flush at shutdown raced with the WAL
     /// checkpoint -- the signal-driven explicit-cleanup pattern in
     /// capsem-process relies on fs events landing before the checkpoint.
     ///
-    /// The wait it imposes is bounded: at most two scans and two emissions.
+    /// The wait it imposes is bounded: at most two scans and two emissions of
+    /// the workspace, and the deadline for the mounts.
     /// A shutdown noticed mid-emission costs one extra cycle, to reconcile
     /// what was written while that batch was persisting, and never more.
     join_handle: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
 impl FsMonitor {
-    /// Start monitoring `workspace` and writing events, with paths relative
-    /// to it, to `db`. Open it with `crate::session::open_workspace`.
+    /// Start monitoring `workspace` and `mounts` and writing events to `db`,
+    /// with paths relative to the workspace, or absolute guest paths for a
+    /// mount outside its views. Open it with `crate::session::open_workspace`.
     pub fn start(
         workspace: ContainedDir,
+        mounts: Mounts,
         db: Arc<DbWriter>,
         security_rules: Arc<std::sync::RwLock<Arc<SecurityRuleSet>>>,
         trace_state: Arc<std::sync::Mutex<TraceState>>,
@@ -449,6 +524,9 @@ impl FsMonitor {
         let scan_duration = scan_started.elapsed();
         let poll_interval = poll_interval_for_scan(scan_duration);
         let (shutdown_tx, shutdown_rx) = mpsc::channel::<()>(1);
+        let deadline = Arc::new(OnceLock::new());
+        let workdir = mounts.workdir.as_deref().map(mounts::ledger_path).unwrap_or_default();
+        let watch = mounts::watch(mounts, &deadline)?;
 
         info!(dir = %workspace.path().display(), entries = snapshot.len(), scan_ms = scan_duration.as_millis(),
               poll_ms = poll_interval.as_millis(),
@@ -465,6 +543,8 @@ impl FsMonitor {
                     shutdown_rx,
                     ScanConfig {
                         workspace,
+                        mounts: watch,
+                        workdir,
                         interval: poll_interval,
                         max_batch: MAX_QUEUE_SIZE,
                     },
@@ -478,6 +558,7 @@ impl FsMonitor {
 
         Ok(Self {
             shutdown_tx,
+            deadline,
             join_handle: std::sync::Mutex::new(Some(join_handle)),
         })
     }
@@ -485,7 +566,11 @@ impl FsMonitor {
     /// Signal the scan loop to reconcile and exit, then block until the
     /// worker thread has run its final flush into `DbWriter`. Idempotent.
     /// Call from a blocking context (e.g. `tokio::task::spawn_blocking`).
-    pub fn shutdown_and_join(&self) {
+    /// `final_scan` bounds what is left to do on the mounts, a walk already
+    /// under way included; the workspace is always scanned completely.
+    pub fn shutdown_and_join(&self, final_scan: Duration) {
+        // Set once: a second call does not extend the first one's time.
+        let _ = self.deadline.set(Instant::now() + final_scan);
         let _ = self.shutdown_tx.blocking_send(());
         let handle = self.join_handle.lock().unwrap().take();
         if let Some(handle) = handle {
@@ -506,7 +591,9 @@ impl FsMonitor {
         security_rules: Arc<std::sync::RwLock<Arc<SecurityRuleSet>>>,
         trace_state: Arc<std::sync::Mutex<TraceState>>,
     ) {
+        let mut mounts = config.mounts;
         let ctx = EmitContext {
+            workdir: &config.workdir,
             db: &db,
             security_rules: &security_rules,
             trace_state: &trace_state,
@@ -525,12 +612,29 @@ impl FsMonitor {
 
             let scan_started = Instant::now();
             let (mut current, unread) = scan_workspace(&config.workspace, &snapshot, &mut named);
-            let scan_duration = scan_started.elapsed();
-            let (batch, raw) = scan_rows(&snapshot, &mut current, unread, &mut named, config.max_batch);
+            let mut scan_duration = scan_started.elapsed();
+            let (mut batch, raw) = scan_rows(&snapshot, &mut current, unread, &mut named, config.max_batch);
             snapshot = current;
-            let saw_shutdown = Self::emit_batch(&ctx, &batch, &mut shutdown_rx).await;
+            // The limit covers the workspace and the mounts, workspace first.
+            let room = config.max_batch - batch.iter().filter(|row| !is_count_marker(row)).count();
+            if let Some(mounts) = &mounts {
+                mounts.name_hidden(&mut batch);
+            }
+            let mut saw_shutdown = Self::emit_batch(&ctx, &batch, &mut shutdown_rx).await;
             if raw > 0 {
                 debug!(raw, emitted = batch.len(), "fs-monitor scan");
+            }
+            let mut capped = true;
+            // A stop noticed just now is served by the pass that ends the
+            // monitor, which walks the mounts once more.
+            if let Some(mounts) = mounts.as_mut().filter(|_| stopping || !saw_shutdown) {
+                let pass = mounts.pass(&mut shutdown_rx, stopping, room).await;
+                saw_shutdown |= Self::emit_batch(&ctx, &pass.rows, &mut shutdown_rx).await;
+                saw_shutdown |= pass.saw_shutdown;
+                if let Some(took) = pass.took {
+                    scan_duration += took;
+                    capped = false;
+                }
             }
 
             if stopping {
@@ -544,10 +648,13 @@ impl FsMonitor {
                 continue;
             }
 
-            let next = poll_interval_for_scan(scan_duration);
+            let next = next_wait(scan_duration, capped);
             // Only a real change is worth a line: a workspace that grows into
             // a large install should say so, a scan that wobbles should not.
-            if next > interval * 2 || next * 2 < interval {
+            // With mounts the wait has no upper limit, so a long one is said
+            // each time.
+            let long = mounts.is_some() && next > Duration::from_millis(POLL_INTERVAL_MAX_MS);
+            if long || next > interval * 2 || next * 2 < interval {
                 info!(
                     entries = snapshot.len(),
                     scan_ms = scan_duration.as_millis(),
@@ -582,9 +689,7 @@ impl FsMonitor {
         let rules = ctx.security_rules.read().unwrap_or_else(|e| e.into_inner()).clone();
         let trace_id = {
             let state = ctx.trace_state.lock().unwrap_or_else(|e| e.into_inner());
-            state
-                .lookup_file_path(&event.path)
-                .or_else(capsem_foundation::telemetry::ambient_capsem_trace_id)
+            file_trace(&state, &event.path, ctx.workdir).or_else(capsem_foundation::telemetry::ambient_capsem_trace_id)
         };
         crate::security_engine::emit_file_security_write_and_rules(
             ctx.db,

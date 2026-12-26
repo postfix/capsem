@@ -4,13 +4,15 @@ use capsem_core::container::publish::CommandSender;
 #[tokio::test]
 async fn publication_uses_the_original_bounded_queue_and_original_closed_message() {
     let (sender, mut receiver) = channel(1);
-    CommandSender::send(&sender, ServiceToProcess::Shutdown).await.unwrap();
+    CommandSender::send(&sender, ServiceToProcess::Shutdown { final_scan_ms: 500 })
+        .await
+        .unwrap();
     let blocked = CommandSender::send(&sender, ServiceToProcess::Suspend);
     tokio::pin!(blocked);
     assert!(matches!(futures::poll!(&mut blocked), std::task::Poll::Pending));
     assert!(matches!(
         receiver.recv_request().await,
-        Some(Request::Message(ServiceToProcess::Shutdown))
+        Some(Request::Message(ServiceToProcess::Shutdown { .. }))
     ));
     blocked.await.unwrap();
     assert!(matches!(
@@ -19,11 +21,11 @@ async fn publication_uses_the_original_bounded_queue_and_original_closed_message
     ));
     drop(receiver);
     assert!(matches!(
-        CommandSender::send(&sender, ServiceToProcess::Shutdown)
+        CommandSender::send(&sender, ServiceToProcess::Shutdown { final_scan_ms: 500 })
             .await
             .unwrap_err()
             .0,
-        ServiceToProcess::Shutdown
+        ServiceToProcess::Shutdown { final_scan_ms: 500 }
     ));
 }
 
