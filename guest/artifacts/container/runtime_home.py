@@ -70,9 +70,4 @@ def prepare(roots, workspace, receipts, owner, id_map, maximum=1024 * 1024 * 102
                 copy()
             else:
                 _userns["run_as_user"](id_map, owner, copy)
-        marker = os.open(RECEIPT, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=state)
-        try:
-            os.write(marker, b"v1\n")
-            os.fsync(marker)
-        finally:
-            os.close(marker)
+        _files["publish"](state, RECEIPT, b"v1\n")

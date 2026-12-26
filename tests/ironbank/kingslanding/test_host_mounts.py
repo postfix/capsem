@@ -154,7 +154,6 @@ def test_a_guest_changes_a_writable_share_and_nothing_in_a_read_only_one(service
             assert (read_only / "from-host.txt").read_text() == "host read only\n"
 
             # A moved folder refuses the resume; putting it back allows it.
-            flush(client, vm)
             assert "error" not in client.post(f"/vms/{vm}/stop", {}, timeout=60)
             aside = first.with_name("aside")
             first.rename(aside)
@@ -172,13 +171,6 @@ IMAGE_CONFIG = {
     **json.loads((Path(__file__).parents[2] / "fixtures/oci/redis-config.json").read_text()),
     "User": "1000:1000",
 }
-
-
-def flush(client, vm):
-    """Write the guest's disks before a stop. A stop soon after the first boot
-    can otherwise lose the image the launcher has just unpacked, with or
-    without mounts."""
-    run(client, vm, "sync", target="vm")
 
 
 def checksum(folder):
@@ -237,7 +229,6 @@ class Vms:
         return self.client.post("/vms/create", body, timeout=240)
 
     def stop(self, vm):
-        flush(self.client, vm)
         assert "error" not in self.client.post(f"/vms/{vm}/stop", {}, timeout=60)
 
     def resume(self, vm):

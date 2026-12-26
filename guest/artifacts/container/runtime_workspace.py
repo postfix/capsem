@@ -95,6 +95,22 @@ def directory(parent, name, owner=None, create=False):
         os.close(fd)
 
 
+def publish(folder, name, content):
+    """Create the marker `name` below the held `folder`, whole or not at all,
+    and durably. A stop in the middle leaves only the temporary name, which the
+    next launch writes again."""
+    temporary = f"{name}.new"
+    descriptor = os.open(
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder
+    )
+    with os.fdopen(descriptor, "wb") as output:
+        output.write(content)
+        output.flush()
+        os.fsync(output.fileno())
+    os.replace(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
+    os.fsync(folder)
+
+
 class Budget:
     def __init__(self, maximum, preserve=False):
         self.bytes = maximum
@@ -283,14 +299,4 @@ def import_scratch(home, workspace, receipts, owner=None, max_bytes=256 * 1024 *
             else:
                 with directory(None, workspace) as destination:
                     copy_as_owner(source, destination, max_bytes, owner, id_map)
-        marker = os.open(
-            POLICY,
-            os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-            0o600,
-            dir_fd=state,
-        )
-        try:
-            os.write(marker, b"v1\n")
-            os.fsync(marker)
-        finally:
-            os.close(marker)
+        publish(state, POLICY, b"v1\n")

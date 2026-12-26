@@ -43,6 +43,7 @@ _limits = runpy.run_path(str(Path(__file__).with_name("runtime_limits.py")))
 checked_id_map, shm_bytes, checked_resources = (_limits[name] for name in ("checked_id_map", "shm_bytes", "checked_resources"))
 _preparation = runpy.run_path(str(Path(__file__).with_name("runtime_preparation.py")))
 _safe_mount_point = _workspace["safe_mount_point"]
+publish = _workspace["publish"]
 
 RUNTIME = Path("/var/tmp/capsem-container")
 HOSTNAME = "container"
@@ -442,6 +443,30 @@ def volume_dir(path):
     return VOLUMES / f"{path.strip('/').replace('/', '_')}-{digest}"
 
 
+def flush_filesystem(path):
+    """Write everything changed on the filesystem that holds `path` to disk.
+
+    For a whole tree of new files before the step that says it is complete: one
+    fsync per file costs far more. syncfs leaves the workspace and the mounted
+    host folders alone, which sync() would not.
+    """
+    libc = ctypes.CDLL(None, use_errno=True)
+    descriptor = os.open(path, os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        _syscall_check(libc.syncfs(descriptor))
+    finally:
+        os.close(descriptor)
+
+
+def sync_folder(path):
+    """Make the names in the folder at `path` durable."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def prepare_volumes(volumes, rootfs, id_map):
     """Create each image volume once, seeded with the image's own content at
     that path (already owned within the map by umoci), or empty and owned by
@@ -461,7 +486,11 @@ def prepare_volumes(volumes, rootfs, id_map):
         else:
             staging.mkdir(mode=0o755)
             os.chown(staging, id_map["hostID"], id_map["hostID"])
+        # An existing volume is never seeded again, so it takes its name only
+        # once its content is on disk.
+        flush_filesystem(staging)
         staging.rename(target)
+        sync_folder(VOLUMES)
 
 
 def _syscall_check(result):
@@ -937,7 +966,14 @@ def unpacked_root(digest, id_map, share=image_share):
         shutil.copyfile(root / "bundle" / "config.json", root / "runtime.json")
         (root / "image.json").write_text(image_config)
         shutil.rmtree(layout)
-        (root / "ready").write_text(digest + "\n")
+        # A stop or a crash must never leave the marker beside content that is
+        # not on disk: the next launch would trust it.
+        flush_filesystem(root)
+        descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC | os.O_NOFOLLOW)
+        try:
+            publish(descriptor, "ready", (digest + "\n").encode())
+        finally:
+            os.close(descriptor)
     return (
         root / "bundle",
         json.loads((root / "image.json").read_text()),

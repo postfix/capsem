@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Fixed: Stopping a VM soon after its image workload first started could leave the unpacked image empty, and the workload stayed failed after resume. The image is now written to disk before it counts as unpacked, and so are image volumes and one-time import records.
+
 - Fixed: The file record no longer lists files as deleted when the VM's files cannot be read, as after `chmod 000` on a folder. An `overflow` row names the folder instead. Folders with very many subfolders are now recorded in full.
 
 - Fixed: On Linux, creating a workspace file with `O_EXCL` now fails if the name already exists, instead of opening it. Lock files such as `.git/index.lock` depend on this.
